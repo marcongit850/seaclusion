@@ -1052,6 +1052,13 @@ textarea { min-height: 9rem; resize: vertical; }
   color: var(--ink);
 }
 
+.repair-photos-label {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.45rem;
+}
+
 .repair-fields input,
 .repair-fields textarea {
   min-height: 3.35rem;
@@ -1101,7 +1108,10 @@ textarea { min-height: 9rem; resize: vertical; }
 
 .repair-issue-title {
   margin: 0;
-  font-size: 1.2rem;
+  font-family: var(--sans);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0;
 }
 
 .repair-issue-remove {
