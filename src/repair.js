@@ -6,10 +6,12 @@
 
 import { fromAddress } from "./contact.js";
 
-const MAX_BODY = 8_000_000;
-const MAX_PHOTOS = 4;
+const MAX_BODY = 12_000_000;
+const MAX_ISSUES = 10;
+const MAX_PHOTOS_PER_ISSUE = 4;
+const MAX_PHOTOS_TOTAL = 10;
 const MAX_PHOTO_BYTES = 1_500_000;
-const MAX_TOTAL_PHOTO_BYTES = 5_000_000;
+const MAX_TOTAL_PHOTO_BYTES = 8_000_000;
 const WINDOW_MS = 60 * 1000;
 const MAX_PER_WINDOW = 5;
 const RESEND_URL = "https://api.resend.com/emails";
@@ -44,7 +46,7 @@ function json(body, status) {
 function html(body, status) {
   const heading = body.ok ? "Repair request sent" : "Repair request not sent";
   const text = body.ok
-    ? "Thank you. The owner has your note."
+    ? "Thank you. Management has your note."
     : body.error || "Could not send that repair request. Please try again.";
   const page = `<!DOCTYPE html>
 <html lang="en">
@@ -170,34 +172,75 @@ function issueHtml(issue) {
   return escapeHtml(issue).replace(/\n/g, "<br>");
 }
 
+function issueList(fields) {
+  if (Array.isArray(fields.issues) && fields.issues.length) return fields.issues;
+  return [{
+    room: fields.room || "",
+    issue: fields.issue || "",
+    photos: fields.photos || [],
+  }];
+}
+
+function allPhotos(fields) {
+  return issueList(fields).flatMap((item) => item.photos || []);
+}
+
+function roomsSummary(issues) {
+  const rooms = issues.map((item) => item.room).filter(Boolean);
+  const countLabel = issues.length === 1 ? "1 issue" : `${issues.length} issues`;
+  return rooms.length ? `${countLabel}: ${rooms.join(", ")}` : countLabel;
+}
+
+function roomsForSubject(rooms) {
+  if (rooms.length <= 2) return rooms.join(", ");
+  return `${rooms.slice(0, 2).join(", ")}, and ${rooms.length - 2} more`;
+}
+
+function photoFilenames(photos) {
+  if (!photos || !photos.length) return "None";
+  return photos.map((photo) => photo.filename).join(", ");
+}
+
 export function repairSubject(fields) {
-  return `SeaClusion Repair Request: ${fields.room} (Reported by ${fields.name})`;
+  const issues = issueList(fields);
+  if (issues.length === 1) {
+    return `SeaClusion Repair Request: ${issues[0].room} (Reported by ${fields.name})`;
+  }
+  const rooms = issues.map((item) => item.room);
+  return `SeaClusion Repair Request: ${issues.length} Rooms (${roomsForSubject(rooms)}) (Reported by ${fields.name})`;
 }
 
 export function repairEmailText(fields) {
+  const issues = issueList(fields);
   const lines = [
     "SeaClusion Beach Home",
     "Guest Repair Request",
     "",
-    `Room / Area: ${fields.room}`,
     `Guest Name: ${fields.name}`,
     `Guest Contact: ${contactLabel(fields.contact)}`,
     `Submitted: ${fields.submitted}`,
-    `Photos: ${photoSummary(fields.photos.length)}`,
-    "",
-    "Issue Details",
-    fields.issue,
+    `Rooms / Issues: ${roomsSummary(issues)}`,
+    `Photos Attached: ${photoSummary(allPhotos(fields).length)}`,
   ];
+  issues.forEach((item, index) => {
+    lines.push(
+      "",
+      `Issue ${index + 1}: ${item.room}`,
+      item.issue,
+      `Photos: ${photoFilenames(item.photos)}`,
+    );
+  });
   return lines.join("\n");
 }
 
 export function repairEmailHtml(fields) {
+  const issues = issueList(fields);
   const rows = [
-    ["Room / Area", fields.room],
     ["Guest Name", fields.name],
     ["Guest Contact", contactLabel(fields.contact)],
     ["Submitted", fields.submitted],
-    ["Photos", photoSummary(fields.photos.length)],
+    ["Rooms / Issues", roomsSummary(issues)],
+    ["Photos Attached", photoSummary(allPhotos(fields).length)],
   ]
     .map(
       ([label, value]) => `<tr>
@@ -205,6 +248,19 @@ export function repairEmailHtml(fields) {
         <td style="padding:10px 12px;border-bottom:1px solid #e4d9c9;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.4;color:#17262a;vertical-align:top;">${escapeHtml(value)}</td>
       </tr>`,
     )
+    .join("");
+
+  const sections = issues
+    .map((item, index) => {
+      const photos = photoFilenames(item.photos);
+      return `<tr>
+            <td style="padding:20px 28px 8px;">
+              <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:13px;letter-spacing:0.08em;text-transform:uppercase;color:#1c6d76;">Issue ${index + 1}: ${escapeHtml(item.room)}</p>
+              <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#17262a;">${issueHtml(item.issue)}</p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.45;color:#4d6166;">Photos: ${escapeHtml(photos)}</p>
+            </td>
+          </tr>`;
+    })
     .join("");
 
   return `<!DOCTYPE html>
@@ -232,18 +288,21 @@ export function repairEmailHtml(fields) {
               </table>
             </td>
           </tr>
-          <tr>
-            <td style="padding:20px 28px 28px;">
-              <p style="margin:0 0 10px;font-family:Arial,Helvetica,sans-serif;font-size:13px;letter-spacing:0.08em;text-transform:uppercase;color:#1c6d76;">Issue Details</p>
-              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#17262a;">${issueHtml(fields.issue)}</p>
-            </td>
-          </tr>
+          ${sections}
         </table>
       </td>
     </tr>
   </table>
 </body>
 </html>`;
+}
+
+export function roomSlug(room) {
+  const slug = String(room || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "area";
 }
 
 function decodeBase64(value) {
@@ -303,17 +362,20 @@ function normalizePhotoInput(photo) {
   };
 }
 
-function parsePhotos(rawPhotos) {
+function parsePhotos(rawPhotos, { issueNumber, room, totals }) {
   if (rawPhotos == null || rawPhotos === "") return { photos: [] };
   if (!Array.isArray(rawPhotos)) {
     return { error: "Please attach photos as image files." };
   }
-  if (rawPhotos.length > MAX_PHOTOS) {
-    return { error: "Please attach up to 4 photos." };
+  if (rawPhotos.length > MAX_PHOTOS_PER_ISSUE) {
+    return { error: "Please attach up to 4 photos for each issue." };
+  }
+  if (totals.count + rawPhotos.length > MAX_PHOTOS_TOTAL) {
+    return { error: "Please attach up to 10 photos in one request." };
   }
 
   const photos = [];
-  let total = 0;
+  const slug = roomSlug(room);
   for (let index = 0; index < rawPhotos.length; index += 1) {
     const input = normalizePhotoInput(rawPhotos[index]);
     if (!input) return { error: "Please attach photos as image files." };
@@ -341,18 +403,61 @@ function parsePhotos(rawPhotos) {
       return { error: "Please attach JPEG, PNG, or WebP photos." };
     }
 
-    total += decoded.bytes.length;
-    if (total > MAX_TOTAL_PHOTO_BYTES) {
+    totals.bytes += decoded.bytes.length;
+    if (totals.bytes > MAX_TOTAL_PHOTO_BYTES) {
       return { error: "Those photos are too large together. Please send fewer or smaller photos." };
     }
 
+    totals.count += 1;
     photos.push({
-      filename: `repair-photo-${index + 1}.${sniffed.ext}`,
+      filename: `issue-${issueNumber}-${slug}-photo-${index + 1}.${sniffed.ext}`,
       content: decoded.content,
       contentType: sniffed.mime,
     });
   }
   return { photos };
+}
+
+function readIssues(data, isJson) {
+  if (Array.isArray(data.issues)) return data.issues;
+  return [{
+    room: data.room || data.area,
+    issue: data.issue ?? data.message,
+    photos: isJson ? data.photos : [],
+  }];
+}
+
+function parseIssues(rawIssues, isJson) {
+  if (!Array.isArray(rawIssues) || !rawIssues.length) {
+    return { error: "Please add your name, the room or area, and the issue." };
+  }
+  if (rawIssues.length > MAX_ISSUES) {
+    return { error: "Please send up to 10 rooms or issues in one request." };
+  }
+
+  const totals = { count: 0, bytes: 0 };
+  const issues = [];
+  for (let index = 0; index < rawIssues.length; index += 1) {
+    const raw = rawIssues[index];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { error: "Please add a room or area and a description for each issue." };
+    }
+    const room = singleLine(raw.room || raw.area);
+    const issue = String(raw.issue ?? raw.description ?? raw.message ?? "").replace(/\u0000/g, "").trim();
+    if (!room || !issue) {
+      return { error: "Please add a room or area and a description for each issue." };
+    }
+    if (room.length > 80) return { error: "That room or area is too long." };
+    if (issue.length > 4000) return { error: "That description is too long." };
+    const parsed = parsePhotos(isJson ? raw.photos : [], {
+      issueNumber: index + 1,
+      room,
+      totals,
+    });
+    if (parsed.error) return parsed;
+    issues.push({ room, issue, photos: parsed.photos });
+  }
+  return { issues };
 }
 
 export async function handleRepair(request, env = {}) {
@@ -415,21 +520,17 @@ export async function handleRepair(request, env = {}) {
   }
 
   const name = singleLine(data.name);
-  const room = singleLine(data.room || data.area);
   const contact = singleLine(data.contact || data.followup);
-  const issue = String(data.issue ?? data.message ?? "").replace(/\u0000/g, "").trim();
 
-  if (!name || !room || !issue) {
+  if (!name) {
     return reply({ ok: false, error: "Please add your name, the room or area, and the issue." }, 400);
   }
   if (name.length > 80) return reply({ ok: false, error: "That name is too long." }, 400);
-  if (room.length > 80) return reply({ ok: false, error: "That room or area is too long." }, 400);
   if (contact.length > 254) {
     return reply({ ok: false, error: "That phone or email is too long." }, 400);
   }
-  if (issue.length > 4000) return reply({ ok: false, error: "That description is too long." }, 400);
 
-  const parsed = parsePhotos(isJson ? data.photos : []);
+  const parsed = parseIssues(readIssues(data, isJson), isJson);
   if (parsed.error) return reply({ ok: false, error: parsed.error }, 400);
 
   const to = typeof env.CONTACT_EMAIL === "string" ? env.CONTACT_EMAIL.trim() : "";
@@ -442,13 +543,12 @@ export async function handleRepair(request, env = {}) {
     return reply({ ok: false, error: "The form is not available right now." }, 503);
   }
 
+  const photos = parsed.issues.flatMap((item) => item.photos);
   const fields = {
     name,
-    room,
     contact,
-    issue,
     submitted: formatCentralTime(new Date()),
-    photos: parsed.photos,
+    issues: parsed.issues,
   };
 
   const payload = {
@@ -459,8 +559,8 @@ export async function handleRepair(request, env = {}) {
     html: repairEmailHtml(fields),
   };
   if (EMAIL_RE.test(contact)) payload.reply_to = contact;
-  if (parsed.photos.length) {
-    payload.attachments = parsed.photos.map((photo) => ({
+  if (photos.length) {
+    payload.attachments = photos.map((photo) => ({
       filename: photo.filename,
       content: photo.content,
     }));

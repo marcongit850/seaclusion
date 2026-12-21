@@ -66,7 +66,7 @@ Those addresses are not Worker secrets. The form does not mail them unless `CONT
 
 ## Guest repair form
 
-`/repair/` is an unlisted page for guests already in the house. It posts to `/api/repair`. Photos are optional, resized in the browser, and attached to the owner email. The page is marked `noindex, nofollow` and is not linked from the public navigation.
+`/repair/` is an unlisted page for guests already in the house. It posts to `/api/repair`. Guests can report more than one room or issue in a single request. Photos are optional, resized in the browser, and attached to the management email. The page is marked `noindex, nofollow` and is not linked from the public navigation.
 
 ## Deploy
 
