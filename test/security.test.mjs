@@ -94,15 +94,15 @@ await check("static headers keep the existing policy and add HSTS and CSP", () =
     assert.equal(site.headers[name], value, name);
   }
   assert.equal(site.headers["x-robots-tag"], undefined);
-  assert.equal(site.headers["permissions-policy"], "camera=(), microphone=(), geolocation=()");
+  assert.equal(site.headers["permissions-policy"], "camera=(self), microphone=(), geolocation=()");
   assert.match(site.headers["strict-transport-security"], /max-age=31536000;\s*includeSubDomains/);
   assert.equal(site.headers["content-security-policy"], CONTENT_SECURITY_POLICY);
   assert.match(CONTENT_SECURITY_POLICY, /script-src 'self'/);
   assert.equal(CONTENT_SECURITY_POLICY.includes("script-src 'self' 'unsafe-inline'"), false);
   assert.equal(CONTENT_SECURITY_POLICY.includes("unsafe-eval"), false);
   assert.match(CONTENT_SECURITY_POLICY, /style-src 'self' 'unsafe-inline'/);
-  assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob:/);
-  assert.equal(CONTENT_SECURITY_POLICY.includes("img-src 'self' blob: data:"), false);
+  assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob: data:/);
+  assert.equal(CONTENT_SECURITY_POLICY.includes("unsafe-inline") && CONTENT_SECURITY_POLICY.includes("img-src") && /img-src[^;]*unsafe-inline/.test(CONTENT_SECURITY_POLICY), false);
   assert.match(CONTENT_SECURITY_POLICY, /media-src 'self'/);
   assert.match(CONTENT_SECURITY_POLICY, /frame-src 'self' https:\/\/www\.openstreetmap\.org/);
   assert.match(CONTENT_SECURITY_POLICY, /connect-src 'self'/);
@@ -270,7 +270,7 @@ await check("repair photo previews stay on blob URLs and repair posts keep heade
   });
   assert.equal(page.status, 200);
   assert.equal(page.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY);
-  assert.match(page.headers.get("content-security-policy"), /img-src 'self' blob:/);
+  assert.match(page.headers.get("content-security-policy"), /img-src 'self' blob: data:/);
   assert.equal(page.headers.get("x-robots-tag"), null);
 
   const sent = await worker.fetch(new Request("https://seaclusion.house/api/repair", {

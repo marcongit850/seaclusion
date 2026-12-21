@@ -96,17 +96,19 @@
                 <p class="repair-photos-label">Add photos <span>(optional, up to 4)</span></p>
                 <p class="field-help">Take a photo with the camera, or choose existing photos from your gallery.</p>
                 <div class="photo-grid" data-photo-grid></div>
+                <p class="photo-status" data-photo-status hidden>Preparing photo…</p>
+                <p class="photo-error" data-photo-error hidden></p>
                 <div class="photo-actions" data-photo-actions>
-                  <button class="photo-add" type="button" data-photo-camera>
+                  <label class="photo-add" data-photo-camera>
                     <span class="photo-add-plus" aria-hidden="true">+</span>
                     <span>Take photo</span>
-                  </button>
-                  <button class="photo-add photo-add-secondary" type="button" data-photo-gallery>
+                    <input class="photo-input" data-photo-camera-input type="file" accept="image/*" capture="environment">
+                  </label>
+                  <label class="photo-add photo-add-secondary" data-photo-gallery>
                     <span>Choose from gallery</span>
-                  </button>
+                    <input class="photo-input" data-photo-gallery-input type="file" accept="image/*" multiple>
+                  </label>
                 </div>
-                <input class="photo-input" data-photo-camera-input type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
-                <input class="photo-input" data-photo-gallery-input type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
               </div>
             </article>
           </div>

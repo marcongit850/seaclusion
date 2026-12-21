@@ -36,7 +36,7 @@ None. The Worker has only a fetch handler and no cron trigger.
 ## Known gotchas
 
 - The build command is empty, so `scripts/build_pages.py` does NOT run on deploy. Run `npm run build` and commit the generated pages.
-- `run_worker_first` is `true` so the www to apex redirect and the hardened security headers (CSP in `src/security.js`) apply to every page. Adding a new third party script or frame means updating that CSP. Local repair photo previews use `blob:` URLs, which `img-src` allows.
+- `run_worker_first` is `true` so the www to apex redirect and the hardened security headers (CSP in `src/security.js`) apply to every page. Adding a new third party script or frame means updating that CSP. Local repair photo previews use `blob:` and `data:` image URLs, which `img-src` allows.
 - Neither `SUBSCRIBE_FROM` nor `FROM` is set, so inquiries go from Resend's onboarding sender (`Seaclusion <onboarding@resend.dev>`), which only delivers to the Resend account email.
 
 TODO: decide on a verified Resend From address and set `SUBSCRIBE_FROM`.
