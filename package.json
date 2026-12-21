@@ -7,9 +7,10 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "preview": "python3 -m http.server 8080",
-    "test": "node test/pages.test.mjs && node test/contact.test.mjs && node test/repair.test.mjs && node test/security.test.mjs"
+    "test": "node test/pages.test.mjs && node test/contact.test.mjs && node test/repair.test.mjs && node test/repair-form.test.mjs && node test/security.test.mjs"
   },
   "devDependencies": {
+    "playwright": "^1.66.1",
     "wrangler": "^4.40.0"
   }
 }

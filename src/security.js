@@ -23,7 +23,7 @@ export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   `script-src 'self' ${GA_INLINE_HASH} ${GA_ORIGINS}`,
   "style-src 'self' 'unsafe-inline'",
-  `img-src 'self' blob: ${GA_ORIGINS}`,
+  `img-src 'self' blob: data: ${GA_ORIGINS}`,
   "font-src 'self'",
   "media-src 'self'",
   `connect-src 'self' ${GA_ORIGINS}`,
@@ -39,7 +39,7 @@ export const SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-frame-options": "SAMEORIGIN",
-  "permissions-policy": "camera=(), microphone=(), geolocation=()",
+  "permissions-policy": "camera=(self), microphone=(), geolocation=()",
   "strict-transport-security": "max-age=31536000; includeSubDomains",
   "content-security-policy": CONTENT_SECURITY_POLICY,
 };

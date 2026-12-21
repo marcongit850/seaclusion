@@ -1066,6 +1066,12 @@ textarea { min-height: 9rem; resize: vertical; }
   padding: 0.9rem 0.95rem;
 }
 
+.repair-fields .photo-input {
+  min-height: 0;
+  padding: 0;
+  font-size: 0;
+}
+
 .repair-fields textarea { min-height: 10.5rem; }
 
 .field-help,
@@ -1162,6 +1168,7 @@ textarea { min-height: 9rem; resize: vertical; }
   background: var(--foam);
 }
 
+.repair-fields .photo-add,
 .photo-add {
   display: flex;
   flex-direction: column;
@@ -1176,8 +1183,11 @@ textarea { min-height: 9rem; resize: vertical; }
   font-size: 1.05rem;
   font-weight: 700;
   line-height: 1.25;
+  letter-spacing: 0;
+  text-transform: none;
   text-align: center;
   cursor: pointer;
+  overflow: hidden;
 }
 
 .photo-add-secondary {
@@ -1186,10 +1196,26 @@ textarea { min-height: 9rem; resize: vertical; }
 }
 
 .photo-add[hidden],
-.photo-add:disabled,
+.photo-add.is-disabled,
 .photo-actions[hidden],
+.photo-status[hidden],
+.photo-error[hidden],
 .repair-card[hidden],
 .repair-success[hidden] { display: none; }
+
+.photo-status,
+.photo-error {
+  margin: 0;
+  font-size: 0.98rem;
+  line-height: 1.45;
+}
+
+.photo-status { color: var(--muted); }
+
+.photo-error {
+  color: #8a2b2b;
+  font-weight: 700;
+}
 
 .photo-add-plus {
   font-size: 2.6rem;
@@ -1205,9 +1231,23 @@ textarea { min-height: 9rem; resize: vertical; }
 }
 
 .photo-thumb img {
+  display: block;
   width: 100%;
   height: 8.4rem;
   object-fit: cover;
+}
+
+.photo-attached {
+  position: absolute;
+  left: 0.4rem;
+  bottom: 0.4rem;
+  padding: 0.18rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(8, 47, 54, 0.88);
+  color: #f7f3ec;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
 .photo-remove {
@@ -1227,10 +1267,14 @@ textarea { min-height: 9rem; resize: vertical; }
 
 .photo-input {
   position: absolute;
-  left: -10000px;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 0;
 }
 
 .repair-submit {

@@ -397,8 +397,8 @@ await check("worker handles /api/repair and keeps security headers", async () =>
   }), { CONTACT_EMAIL: INBOX, RESEND_API_KEY: API_KEY });
   assert.equal(sent.status, 200);
   assert.equal(sent.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY);
-  assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob:/);
-  assert.equal(sent.headers.get("permissions-policy"), "camera=(), microphone=(), geolocation=()");
+  assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob: data:/);
+  assert.equal(sent.headers.get("permissions-policy"), "camera=(self), microphone=(), geolocation=()");
 });
 
 if (process.exitCode) {
