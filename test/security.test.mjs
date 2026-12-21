@@ -101,6 +101,8 @@ await check("static headers keep the existing policy and add HSTS and CSP", () =
   assert.equal(CONTENT_SECURITY_POLICY.includes("script-src 'self' 'unsafe-inline'"), false);
   assert.equal(CONTENT_SECURITY_POLICY.includes("unsafe-eval"), false);
   assert.match(CONTENT_SECURITY_POLICY, /style-src 'self' 'unsafe-inline'/);
+  assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob:/);
+  assert.equal(CONTENT_SECURITY_POLICY.includes("img-src 'self' blob: data:"), false);
   assert.match(CONTENT_SECURITY_POLICY, /media-src 'self'/);
   assert.match(CONTENT_SECURITY_POLICY, /frame-src 'self' https:\/\/www\.openstreetmap\.org/);
   assert.match(CONTENT_SECURITY_POLICY, /connect-src 'self'/);
@@ -254,6 +256,42 @@ await check("preview inquiries still send and are noindex", async () => {
   const json = await response.json();
   assert.equal(json.ok, true);
   assert.equal(fetchCalls.length, 1);
+});
+
+await check("repair photo previews stay on blob URLs and repair posts keep headers", async () => {
+  installFetch();
+  const page = await worker.fetch(new Request("https://seaclusion.house/repair/"), {
+    ASSETS: {
+      fetch: async () => new Response("<html>repair</html>", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    },
+  });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY);
+  assert.match(page.headers.get("content-security-policy"), /img-src 'self' blob:/);
+  assert.equal(page.headers.get("x-robots-tag"), null);
+
+  const sent = await worker.fetch(new Request("https://seaclusion.house/api/repair", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      "cf-connecting-ip": "203.0.113.81",
+    },
+    body: JSON.stringify({
+      name: "Ada Guest",
+      room: "Kitchen",
+      issue: "The ice maker is quiet.",
+      company: "",
+    }),
+  }), env);
+  assert.equal(sent.status, 200);
+  assert.equal(sent.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY);
+  assert.equal(sent.headers.get("x-content-type-options"), "nosniff");
+  const json = await sent.json();
+  assert.equal(json.ok, true);
 });
 
 await check("www does not accept an inquiry in place of the redirect", async () => {

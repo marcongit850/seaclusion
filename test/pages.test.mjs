@@ -299,9 +299,45 @@ assert.equal(choosing.includes("eatingindestin"), false);
 assert.match(choosing, /floors 1/);
 assert.match(choosing, /does not go to the parking level/);
 
+const repair = read("repair/index.html");
+assert.match(repair, /<meta name="robots" content="noindex, nofollow">/);
+assert.match(repair, /<h1>Report a repair<\/h1>/);
+assert.match(repair, /action="\/api\/repair"/);
+assert.match(repair, /name="name"/);
+assert.match(repair, /name="room"/);
+assert.match(repair, /name="issue"/);
+assert.match(repair, /name="contact"/);
+assert.match(repair, /e\.g\., Bedroom 4, Kitchen, Elevator, Pool Area/);
+assert.match(repair, /Each bedroom has a number outside the door/);
+assert.match(repair, /data-photo-add/);
+assert.match(repair, /Add photo/);
+assert.match(repair, /accept="image\/\*"/);
+assert.match(repair, /src="\/repair\.js"/);
+assert.match(read("styles.css"), /\.photo-add\[hidden\]/);
+assert.match(repair, /optional, up to 4/);
+assert.match(repair, /follow-up \(optional\)/);
+assert.equal(repair.includes("330 Tango Mar Drive"), false);
+const repairFooterStart = repair.indexOf("<footer");
+const repairFooter = repair.slice(repairFooterStart, repair.indexOf("</footer>", repairFooterStart));
+assert.equal(repairFooter.includes("330 Tango Mar Drive"), false);
+assert.equal(repairFooter.includes('href="/repair'), false);
+const repairHeader = repair.slice(repair.indexOf("<header"), repair.indexOf("</header>"));
+assert.equal(repairHeader.includes('href="/repair'), false);
+assertGoogleTag(repair, "repair/index.html");
+assert.equal(home.includes('href="/repair'), false);
+assert.equal(home.includes('href="/repair/"'), false);
+for (const page of pages) {
+  const html = read(page.file);
+  const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+  const footer = html.slice(html.indexOf("<footer"));
+  assert.equal(header.includes('href="/repair'), false, page.file);
+  assert.equal(footer.includes('href="/repair'), false, page.file);
+}
+
 const sitemap = read("sitemap.xml");
 assert.equal((sitemap.match(/<loc>/g) || []).length, pages.length);
 assert.equal(sitemap.includes("404"), false);
+assert.equal(sitemap.includes("/repair"), false);
 for (const page of pages) {
   assert.match(sitemap, new RegExp(`<loc>https://seaclusion\\.house${page.path.replaceAll("/", "\\/")}</loc>`));
 }
