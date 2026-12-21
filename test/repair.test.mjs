@@ -103,25 +103,27 @@ await check("sends a polished repair email with a photo attached", async () => {
   assert.equal(payload.subject, "SeaClusion Repair Request: Bedroom 4 (Reported by Ada Guest)");
   assert.match(payload.text, /SeaClusion Beach Home/);
   assert.match(payload.text, /Guest Repair Request/);
-  assert.match(payload.text, /Room \/ Area: Bedroom 4/);
   assert.match(payload.text, /Guest Name: Ada Guest/);
   assert.match(payload.text, /Guest Contact: ada@example.com/);
   assert.match(payload.text, /Submitted: /);
-  assert.match(payload.text, /Photos: 1 photo attached/);
-  assert.match(payload.text, /Issue Details/);
+  assert.match(payload.text, /Rooms \/ Issues: 1 issue: Bedroom 4/);
+  assert.match(payload.text, /Photos Attached: 1 photo attached/);
+  assert.match(payload.text, /Issue 1: Bedroom 4/);
   assert.match(payload.text, /The balcony door will not latch\.\nThe handle feels loose\./);
+  assert.match(payload.text, /Photos: issue-1-bedroom-4-photo-1\.jpg/);
   assert.match(payload.html, /SeaClusion Beach Home/);
   assert.match(payload.html, /Guest Repair Request/);
-  assert.match(payload.html, /Room \/ Area/);
-  assert.match(payload.html, /Issue Details/);
+  assert.match(payload.html, /Rooms \/ Issues/);
+  assert.match(payload.html, /Issue 1: Bedroom 4/);
   assert.match(payload.html, /The balcony door will not latch\.<br>The handle feels loose\./);
+  assert.match(payload.html, /issue-1-bedroom-4-photo-1\.jpg/);
   assert.equal(payload.html.includes("—"), false);
   assert.equal(payload.html.includes("–"), false);
   assert.equal(payload.text.includes("—"), false);
   assert.equal(payload.text.includes("–"), false);
   assert.equal(payload.subject.includes("—"), false);
   assert.equal(payload.attachments.length, 1);
-  assert.equal(payload.attachments[0].filename, "repair-photo-1.jpg");
+  assert.equal(payload.attachments[0].filename, "issue-1-bedroom-4-photo-1.jpg");
   assert.equal(payload.attachments[0].content, JPEG);
   assert.equal(payload.text.includes(API_KEY), false);
   assert.equal(fetchCalls[0].init.headers.authorization, `Bearer ${API_KEY}`);
@@ -133,7 +135,7 @@ await check("omits reply_to when follow-up is a phone number and labels missing 
   const payload = JSON.parse(fetchCalls[0].init.body);
   assert.equal(payload.reply_to, undefined);
   assert.match(payload.text, /Guest Contact: \(850\) 555-0100/);
-  assert.match(payload.text, /Photos: None/);
+  assert.match(payload.text, /Photos Attached: None/);
   assert.equal(payload.attachments, undefined);
 
   await post({ ...valid, contact: "", photos: [] }, { ip: "203.0.113.113" });
@@ -168,10 +170,98 @@ await check("accepts a PNG photo and names attachments in order", async () => {
   }, { ip: "203.0.113.115" });
   const payload = JSON.parse(fetchCalls[0].init.body);
   assert.deepEqual(payload.attachments.map((item) => item.filename), [
-    "repair-photo-1.jpg",
-    "repair-photo-2.png",
+    "issue-1-bedroom-4-photo-1.jpg",
+    "issue-1-bedroom-4-photo-2.png",
   ]);
-  assert.match(payload.text, /Photos: 2 photos attached/);
+  assert.match(payload.text, /Photos Attached: 2 photos attached/);
+  assert.match(payload.text, /Photos: issue-1-bedroom-4-photo-1\.jpg, issue-1-bedroom-4-photo-2\.png/);
+});
+
+await check("accepts a structured multi-issue payload and names photos by issue and room", async () => {
+  installFetch(async () => okResend());
+  const { response, json } = await post({
+    name: "Ada Guest",
+    contact: "ada@example.com",
+    company: "",
+    issues: [
+      {
+        room: "Bedroom 3",
+        issue: "The lamp will not turn on.",
+        photos: [{ type: "image/jpeg", content: JPEG }],
+      },
+      {
+        room: "Kitchen",
+        issue: "The ice maker is quiet.",
+        photos: [{ type: "image/png", content: PNG }],
+      },
+    ],
+  }, { ip: "203.0.113.127" });
+  assert.equal(response.status, 200);
+  assert.equal(json.ok, true);
+  const payload = JSON.parse(fetchCalls[0].init.body);
+  assert.equal(
+    payload.subject,
+    "SeaClusion Repair Request: 2 Rooms (Bedroom 3, Kitchen) (Reported by Ada Guest)",
+  );
+  assert.match(payload.text, /Rooms \/ Issues: 2 issues: Bedroom 3, Kitchen/);
+  assert.match(payload.text, /Photos Attached: 2 photos attached/);
+  assert.match(payload.text, /Issue 1: Bedroom 3/);
+  assert.match(payload.text, /The lamp will not turn on\./);
+  assert.match(payload.text, /Photos: issue-1-bedroom-3-photo-1\.jpg/);
+  assert.match(payload.text, /Issue 2: Kitchen/);
+  assert.match(payload.text, /The ice maker is quiet\./);
+  assert.match(payload.text, /Photos: issue-2-kitchen-photo-1\.png/);
+  assert.match(payload.html, /Issue 1: Bedroom 3/);
+  assert.match(payload.html, /Issue 2: Kitchen/);
+  assert.deepEqual(payload.attachments.map((item) => item.filename), [
+    "issue-1-bedroom-3-photo-1.jpg",
+    "issue-2-kitchen-photo-1.png",
+  ]);
+  assert.equal(payload.subject.includes("—"), false);
+  assert.equal(payload.text.includes("–"), false);
+});
+
+await check("keeps a long multi-room subject concise", () => {
+  const fields = {
+    name: "Ada Guest",
+    contact: "",
+    submitted: "Monday",
+    issues: [
+      { room: "Bedroom 1", issue: "A", photos: [] },
+      { room: "Bedroom 2", issue: "B", photos: [] },
+      { room: "Kitchen", issue: "C", photos: [] },
+      { room: "Pool Area", issue: "D", photos: [] },
+    ],
+  };
+  assert.equal(
+    repairSubject(fields),
+    "SeaClusion Repair Request: 4 Rooms (Bedroom 1, Bedroom 2, and 2 more) (Reported by Ada Guest)",
+  );
+});
+
+await check("rejects more than 10 issues or 10 photos total", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const issues = Array.from({ length: 11 }, (_, index) => ({
+    room: `Bedroom ${index + 1}`,
+    issue: "Needs attention",
+    photos: [],
+  }));
+  const tooManyIssues = await post({ name: "Ada Guest", issues }, { ip: "203.0.113.128" });
+  assert.equal(tooManyIssues.response.status, 400);
+  assert.match(tooManyIssues.json.error, /10 rooms or issues/i);
+
+  const photo = { type: "image/jpeg", content: JPEG };
+  const tooManyPhotos = await post({
+    name: "Ada Guest",
+    issues: [
+      { room: "Bedroom 1", issue: "A", photos: [photo, photo, photo, photo] },
+      { room: "Bedroom 2", issue: "B", photos: [photo, photo, photo, photo] },
+      { room: "Kitchen", issue: "C", photos: [photo, photo, photo] },
+    ],
+  }, { ip: "203.0.113.129" });
+  assert.equal(tooManyPhotos.response.status, 400);
+  assert.match(tooManyPhotos.json.error, /10 photos/i);
+  assert.equal(fetchCalls.length, 0);
 });
 
 await check("rejects a repair request with no issue", async () => {
@@ -235,7 +325,7 @@ await check("rejects GET and oversized bodies", async () => {
   assert.equal(get.response.status, 405);
   const huge = await post(valid, {
     ip: "203.0.113.123",
-    headers: { "content-length": "9000000" },
+    headers: { "content-length": "13000000" },
   });
   assert.equal(huge.response.status, 413);
   assert.equal(fetchCalls.length, 0);
@@ -259,11 +349,9 @@ await check("formats the submitted time in Central Time", () => {
   assert.match(stamp, /C[SD]T/);
   const fields = {
     name: "Ada Guest",
-    room: "Bedroom 4",
     contact: "",
-    issue: "Loose handle",
     submitted: stamp,
-    photos: [],
+    issues: [{ room: "Bedroom 4", issue: "Loose handle", photos: [] }],
   };
   assert.equal(repairSubject(fields), "SeaClusion Repair Request: Bedroom 4 (Reported by Ada Guest)");
   assert.equal(repairEmailText(fields).includes("—"), false);

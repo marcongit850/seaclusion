@@ -61,7 +61,7 @@
   <div class="wrap">
     <p class="kicker">For guests staying now</p>
     <h1>Report a repair</h1>
-    <p class="lede">Tell management what needs attention. A photo helps. Each bedroom has a number outside the door.</p>
+    <p class="lede">Tell management what needs attention. You can include more than one room in the same request. A photo helps. Each bedroom has a number outside the door.</p>
   </div>
 </header>
 <section class="section repair-section">
@@ -76,32 +76,42 @@
           <label for="repair-name">Your name
             <input id="repair-name" name="name" type="text" autocomplete="name" required maxlength="80">
           </label>
-          <label for="repair-room">Room or area
-            <input id="repair-room" name="room" type="text" required maxlength="80" placeholder="e.g., Bedroom 4, Kitchen, Elevator, Pool Area" autocomplete="off">
-            <span class="field-help">Each bedroom has a number outside the door. You can also name a bathroom, kitchen, elevator, pool deck, or any other area.</span>
-          </label>
-          <label for="repair-issue">Describe the issue
-            <textarea id="repair-issue" name="issue" required maxlength="4000" placeholder="What is wrong, and where is it?"></textarea>
-          </label>
-          <div class="repair-photos-block">
-            <p class="repair-photos-label" id="repair-photos-label">Add photos <span>(optional, up to 4)</span></p>
-            <p class="field-help">Take a photo with the camera, or choose existing photos from your gallery.</p>
-            <div class="photo-grid" data-photo-grid aria-labelledby="repair-photos-label"></div>
-            <div class="photo-actions" data-photo-actions>
-              <button class="photo-add" type="button" data-photo-camera>
-                <span class="photo-add-plus" aria-hidden="true">+</span>
-                <span>Take photo</span>
-              </button>
-              <button class="photo-add photo-add-secondary" type="button" data-photo-gallery>
-                <span>Choose from gallery</span>
-              </button>
-            </div>
-            <input class="photo-input" data-photo-camera-input type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
-            <input class="photo-input" data-photo-gallery-input type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
-          </div>
           <label for="repair-contact">Phone or email for follow-up (optional)
             <input id="repair-contact" name="contact" type="text" maxlength="254" autocomplete="tel" placeholder="So management can reach you">
           </label>
+          <div class="repair-issues" data-issue-list>
+            <article class="repair-issue" data-issue-card>
+              <div class="repair-issue-head">
+                <h2 class="repair-issue-title" data-issue-title>Issue 1</h2>
+                <button class="repair-issue-remove" type="button" data-issue-remove hidden>Remove</button>
+              </div>
+              <label>Room or area
+                <input name="room" data-issue-room type="text" required maxlength="80" placeholder="e.g., Bedroom 4, Kitchen, Elevator, Pool Area" autocomplete="off">
+                <span class="field-help">Each bedroom has a number outside the door. You can also name a bathroom, kitchen, elevator, pool deck, or any other area.</span>
+              </label>
+              <label>Describe the issue
+                <textarea name="issue" data-issue-text required maxlength="4000" placeholder="What is wrong, and where is it?"></textarea>
+              </label>
+              <div class="repair-photos-block">
+                <p class="repair-photos-label">Add photos <span>(optional, up to 4)</span></p>
+                <p class="field-help">Take a photo with the camera, or choose existing photos from your gallery.</p>
+                <div class="photo-grid" data-photo-grid></div>
+                <div class="photo-actions" data-photo-actions>
+                  <button class="photo-add" type="button" data-photo-camera>
+                    <span class="photo-add-plus" aria-hidden="true">+</span>
+                    <span>Take photo</span>
+                  </button>
+                  <button class="photo-add photo-add-secondary" type="button" data-photo-gallery>
+                    <span>Choose from gallery</span>
+                  </button>
+                </div>
+                <input class="photo-input" data-photo-camera-input type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+                <input class="photo-input" data-photo-gallery-input type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+              </div>
+            </article>
+          </div>
+          <button class="btn btn-line repair-add-issue" type="button" data-add-issue>+ Add another room or issue</button>
+          <p class="field-help">You can report up to 10 rooms or issues, with up to 4 photos each and 10 photos total.</p>
         </div>
         <div class="actions">
           <button class="btn btn-solid repair-submit" type="submit">Send repair request</button>
