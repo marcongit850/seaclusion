@@ -44,7 +44,7 @@ function json(body, status) {
 function html(body, status) {
   const heading = body.ok ? "Repair request sent" : "Repair request not sent";
   const text = body.ok
-    ? "Thank you. The owner has your note."
+    ? "Thank you. Management has your note."
     : body.error || "Could not send that repair request. Please try again.";
   const page = `<!DOCTYPE html>
 <html lang="en">

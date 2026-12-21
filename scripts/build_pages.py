@@ -771,7 +771,7 @@ def repair():
   <div class="wrap">
     <p class="kicker">For guests staying now</p>
     <h1>Report a repair</h1>
-    <p class="lede">Tell the owner what needs attention. A photo helps. Each bedroom has a number outside the door.</p>
+    <p class="lede">Tell management what needs attention. A photo helps. Each bedroom has a number outside the door.</p>
   </div>
 </header>
 <section class="section repair-section">
@@ -795,17 +795,22 @@ def repair():
           </label>
           <div class="repair-photos-block">
             <p class="repair-photos-label" id="repair-photos-label">Add photos <span>(optional, up to 4)</span></p>
-            <p class="field-help">Tap + to take a photo or choose one from your library.</p>
-            <div class="photo-grid" data-photo-grid aria-labelledby="repair-photos-label">
-              <button class="photo-add" type="button" data-photo-add>
+            <p class="field-help">Take a photo with the camera, or choose existing photos from your gallery.</p>
+            <div class="photo-grid" data-photo-grid aria-labelledby="repair-photos-label"></div>
+            <div class="photo-actions" data-photo-actions>
+              <button class="photo-add" type="button" data-photo-camera>
                 <span class="photo-add-plus" aria-hidden="true">+</span>
-                <span>Add photo</span>
+                <span>Take photo</span>
+              </button>
+              <button class="photo-add photo-add-secondary" type="button" data-photo-gallery>
+                <span>Choose from gallery</span>
               </button>
             </div>
-            <input class="photo-input" data-photo-input type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+            <input class="photo-input" data-photo-camera-input type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+            <input class="photo-input" data-photo-gallery-input type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
           </div>
           <label for="repair-contact">Phone or email for follow-up (optional)
-            <input id="repair-contact" name="contact" type="text" maxlength="254" autocomplete="tel" placeholder="So the owner can reach you">
+            <input id="repair-contact" name="contact" type="text" maxlength="254" autocomplete="tel" placeholder="So management can reach you">
           </label>
         </div>
         <div class="actions">
@@ -816,7 +821,7 @@ def repair():
     </div>
     <div class="form-card repair-success" data-repair-success hidden tabindex="-1">
       <h2>Thank you</h2>
-      <p>Your repair request was sent. The owner will follow up if needed.</p>
+      <p>Your repair request was sent. Management will follow up if needed.</p>
       <div class="actions">
         <button class="btn btn-solid repair-submit" type="button" data-repair-again>Report another issue</button>
       </div>
@@ -1315,7 +1320,7 @@ PAGES = [
         "path": "/repair/",
         "file": ROOT / "repair" / "index.html",
         "title": "Report a Repair | Seaclusion Beach Home",
-        "description": "Guest repair form for Seaclusion. Report an issue in a room or area and send photos to the owner.",
+        "description": "Guest repair form for Seaclusion. Report an issue in a room or area and send photos to management.",
         "robots": "noindex, nofollow",
         "cta": False,
         "unlisted": True,

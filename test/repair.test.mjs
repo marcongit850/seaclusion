@@ -270,6 +270,32 @@ await check("formats the submitted time in Central Time", () => {
   assert.equal(repairEmailHtml(fields).includes("–"), false);
 });
 
+await check("html fallback confirmation mentions management", async () => {
+  installFetch(async () => okResend());
+  const request = new Request("https://seaclusion.example/api/repair", {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "text/html",
+      "cf-connecting-ip": "203.0.113.126",
+    },
+    body: new URLSearchParams({
+      name: valid.name,
+      room: valid.room,
+      issue: valid.issue,
+      contact: valid.contact,
+      company: "",
+    }).toString(),
+  });
+  const response = await handleRepair(request, { CONTACT_EMAIL: INBOX, RESEND_API_KEY: API_KEY });
+  const text = await response.text();
+  assert.equal(response.status, 200);
+  assert.match(text, /Thank you\. Management has your note\./);
+  assert.equal(/\bowner\b/i.test(text), false);
+  assert.equal(text.includes("—"), false);
+  assert.equal(text.includes("–"), false);
+});
+
 await check("worker handles /api/repair and keeps security headers", async () => {
   installFetch(async () => okResend());
   const sent = await worker.fetch(new Request("https://seaclusion.house/api/repair/", {

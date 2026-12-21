@@ -7,9 +7,12 @@
   var MAX_EDGE = 1600;
   var JPEG_QUALITY = 0.8;
   var photos = [];
-  var input = form.querySelector("[data-photo-input]");
+  var cameraInput = form.querySelector("[data-photo-camera-input]");
+  var galleryInput = form.querySelector("[data-photo-gallery-input]");
   var grid = form.querySelector("[data-photo-grid]");
-  var addButton = form.querySelector("[data-photo-add]");
+  var cameraButton = form.querySelector("[data-photo-camera]");
+  var galleryButton = form.querySelector("[data-photo-gallery]");
+  var photoActions = form.querySelector("[data-photo-actions]");
   var status = form.querySelector("[data-form-status]");
   var submit = form.querySelector("button[type=submit]");
   var success = document.querySelector("[data-repair-success]");
@@ -102,8 +105,21 @@
     });
   }
 
+  function setPhotoActionsEnabled(enabled) {
+    if (photoActions) photoActions.hidden = !enabled;
+    [cameraButton, galleryButton].forEach(function (button) {
+      if (!button) return;
+      button.hidden = !enabled;
+      button.disabled = !enabled;
+    });
+    [cameraInput, galleryInput].forEach(function (input) {
+      if (!input) return;
+      input.disabled = !enabled;
+    });
+  }
+
   function renderPhotos() {
-    if (!grid || !addButton) return;
+    if (!grid) return;
     grid.querySelectorAll("[data-photo-thumb]").forEach(function (node) {
       node.remove();
     });
@@ -126,9 +142,9 @@
       });
       tile.appendChild(image);
       tile.appendChild(remove);
-      grid.insertBefore(tile, addButton);
+      grid.appendChild(tile);
     });
-    addButton.hidden = photos.length >= MAX_PHOTOS;
+    setPhotoActionsEnabled(photos.length < MAX_PHOTOS);
   }
 
   function addFiles(fileList) {
@@ -167,8 +183,10 @@
     });
   }
 
-  if (addButton && input) {
-    addButton.addEventListener("click", function () {
+  function bindPhotoInput(button, input) {
+    if (!button || !input) return;
+    button.addEventListener("click", function () {
+      if (photos.length >= MAX_PHOTOS || input.disabled) return;
       input.click();
     });
     input.addEventListener("change", function () {
@@ -177,6 +195,9 @@
       });
     });
   }
+
+  bindPhotoInput(cameraButton, cameraInput);
+  bindPhotoInput(galleryButton, galleryInput);
 
   function resetForm() {
     photos.forEach(function (photo) {

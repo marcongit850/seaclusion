@@ -1088,6 +1088,15 @@ textarea { min-height: 9rem; resize: vertical; }
   margin-top: 0.35rem;
 }
 
+.photo-grid:empty { display: none; }
+
+.photo-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.35rem;
+}
+
 .photo-add,
 .photo-thumb {
   position: relative;
@@ -1103,14 +1112,25 @@ textarea { min-height: 9rem; resize: vertical; }
   justify-content: center;
   gap: 0.2rem;
   width: 100%;
+  min-height: 8.4rem;
+  padding: 0.85rem 0.7rem;
   color: var(--gulf);
   font: inherit;
   font-size: 1.05rem;
   font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
   cursor: pointer;
 }
 
+.photo-add-secondary {
+  border-style: solid;
+  background: var(--white);
+}
+
 .photo-add[hidden],
+.photo-add:disabled,
+.photo-actions[hidden],
 .repair-card[hidden],
 .repair-success[hidden] { display: none; }
 
@@ -1170,6 +1190,10 @@ textarea { min-height: 9rem; resize: vertical; }
 @media (min-width: 681px) {
   .photo-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .repair-card, .repair-success { padding: 1.8rem 1.7rem 1.6rem; }
+}
+
+@media (max-width: 420px) {
+  .photo-actions { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 560px) {
