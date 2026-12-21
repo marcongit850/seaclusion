@@ -2,7 +2,7 @@
 
 Marketing site for Seaclusion Beach Home, a gulf-front vacation rental at 330 Tango Mar Drive, Miramar Beach, Florida. The copy and photographs come from the [Seaclusion Wix site](https://marc12345678.wixsite.com/seaclusion). Rates are not listed. Amenities that were not on that site are not listed.
 
-The pages are static HTML, CSS, and JavaScript. A Cloudflare Worker serves them and accepts inquiries at `POST /api/contact`, using the same Resend pattern as Walton Power Lines.
+The pages are static HTML, CSS, and JavaScript. A Cloudflare Worker serves them and accepts inquiries at `POST /api/contact` and guest repair reports at `POST /api/repair`, using the same Resend pattern as Walton Power Lines.
 
 The Worker name is **`seaclusion`**. Leave that name in `wrangler.jsonc`.
 
@@ -47,6 +47,7 @@ CONTACT_EMAIL=you@example.com
 - `/guides/things-to-do-nearby/` — the week at the house, plus a short note on leaving
 - `/tips/` — elevator, televisions, balcony locks
 - `/contact/` — inquiry form
+- `/repair/` — unlisted guest repair form (not in the sitemap or site navigation)
 
 Guides are generated from the `GUIDES` list in `scripts/build_pages.py`. House facts in those pages stay limited to what the rest of the site already says. Restaurant notes stay off this site; the nearby guide links to Eating in Destin.
 
@@ -63,13 +64,17 @@ The page always shows the booking contacts from the Wix site:
 
 Those addresses are not Worker secrets. The form does not mail them unless `CONTACT_EMAIL` is set to that inbox and the From address is allowed to deliver there.
 
+## Guest repair form
+
+`/repair/` is an unlisted page for guests already in the house. It posts to `/api/repair`. Photos are optional, resized in the browser, and attached to the owner email. The page is marked `noindex, nofollow` and is not linked from the public navigation.
+
 ## Deploy
 
 Cloudflare Workers Builds deploys this repository with `npx wrangler deploy`, using `wrangler.jsonc`.
 
 - `"name"` must stay `seaclusion`.
 - `assets.directory` is `.`, so `index.html` at the repository root is the home page.
-- `main` is `src/worker.js`. `assets.run_worker_first` is true so the Worker can redirect `www` to the apex host. Pages are still static assets, served through the `ASSETS` binding. Only `/api/contact` and `/api/contact/` run the inquiry handler.
+- `main` is `src/worker.js`. `assets.run_worker_first` is true so the Worker can redirect `www` to the apex host. Pages are still static assets, served through the `ASSETS` binding. `/api/contact` and `/api/repair` (with or without a trailing slash) run the Worker handlers.
 - An assets-only Worker cannot hold variables. `"main"` is what makes the secrets possible. Do not put secret values in this repository.
 
 After the Worker is deployed, add these in **Workers & Pages → seaclusion → Settings → Variables and Secrets**. Add them for Production, and for Preview if that environment is offered. Then redeploy so the Worker picks them up.
@@ -83,7 +88,7 @@ After the Worker is deployed, add these in **Workers & Pages → seaclusion → 
 
 If `SUBSCRIBE_FROM` and `FROM` are both unset, the Worker sends from `Seaclusion <onboarding@resend.dev>`. That sender can deliver only to the Resend account’s own address. Keep `CONTACT_EMAIL` set to that same address until a domain is verified. After the domain is verified, set `SUBSCRIBE_FROM` to an address on it and point `CONTACT_EMAIL` at the real inbox (for example `reservations@fivestargulfrentals.com`).
 
-Until `RESEND_API_KEY` and `CONTACT_EMAIL` are both set, `POST /api/contact` returns HTTP 503 and does not call Resend. The form still displays, and the page still shows the phone number and reservations email.
+Until `RESEND_API_KEY` and `CONTACT_EMAIL` are both set, `POST /api/contact` and `POST /api/repair` return HTTP 503 and do not call Resend. The forms still display, and the contact page still shows the phone number and reservations email.
 
 ## Canonical URLs
 
@@ -93,7 +98,7 @@ The Worker answers `www.seaclusion.house` with a 301 to `https://seaclusion.hous
 
 ## Security headers
 
-`_headers` keeps `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, and `Permissions-Policy`, and adds `Strict-Transport-Security` plus a Content-Security-Policy. Scripts, images, and the tour video (`/images/tour.mp4`) are same-origin, except Google Analytics 4. `scripts/build_pages.py` adds the gtag.js snippet to every page. The policy allows that inline bootstrap by hash, and allows script, image, and connect requests to `www.googletagmanager.com`, `*.google-analytics.com`, and `*.analytics.google.com`. It still allows the inline style attributes already in the HTML, and frames only this site and the OpenStreetMap embed. The Worker attaches the same headers to inquiry responses, which `_headers` does not cover.
+`_headers` keeps `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, and `Permissions-Policy`, and adds `Strict-Transport-Security` plus a Content-Security-Policy. Scripts, images, and the tour video (`/images/tour.mp4`) are same-origin, except Google Analytics 4. `scripts/build_pages.py` adds the gtag.js snippet to every page. The policy allows that inline bootstrap by hash, and allows script, image, and connect requests to `www.googletagmanager.com`, `*.google-analytics.com`, and `*.analytics.google.com`. Repair photo previews use `blob:` image URLs. It still allows the inline style attributes already in the HTML, and frames only this site and the OpenStreetMap embed. The Worker attaches the same headers to inquiry and repair responses, which `_headers` does not cover.
 
 ## Photos
 

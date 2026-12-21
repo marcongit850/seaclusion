@@ -1,10 +1,10 @@
 # Seaclusion: architecture
 
-Last checked against the code and Cloudflare on Oct 8, 2026.
+Last checked against the code and Cloudflare on Dec 21, 2026.
 
 ## What it does
 
-Marketing site for Seaclusion Beach Home, a gulf front vacation rental in Miramar Beach, FL: house, amenities, floor plans, gallery, location, guides, and an inquiry form.
+Marketing site for Seaclusion Beach Home, a gulf front vacation rental in Miramar Beach, FL: house, amenities, floor plans, gallery, location, guides, an inquiry form, and an unlisted guest repair form at `/repair`.
 
 ## Domains and Worker
 
@@ -16,7 +16,8 @@ Marketing site for Seaclusion Beach Home, a gulf front vacation rental in Mirama
 
 - Pages, photos, and the tour video are static files in this repo. `scripts/build_pages.py` (with `site.config.json`) generates the guide pages.
 - Bindings: `ASSETS` (static assets, directory `.`). No D1, R2, or KV.
-- External services: Resend (inquiry mail), Google Analytics 4 tag on pages, an OpenStreetMap map embed.
+- External services: Resend (inquiry mail and guest repair mail), Google Analytics 4 tag on pages, an OpenStreetMap map embed.
+- Unlisted guest page: `/repair` (`/repair/`) is `noindex, nofollow`, left out of `sitemap.xml` and the public nav/footer. Guests reach it by link or QR code. `POST /api/repair` emails `CONTACT_EMAIL` with optional photo attachments.
 
 ## Secrets and env vars (names only)
 
@@ -35,7 +36,7 @@ None. The Worker has only a fetch handler and no cron trigger.
 ## Known gotchas
 
 - The build command is empty, so `scripts/build_pages.py` does NOT run on deploy. Run `npm run build` and commit the generated pages.
-- `run_worker_first` is `true` so the www to apex redirect and the hardened security headers (CSP in `src/security.js`) apply to every page. Adding a new third party script or frame means updating that CSP.
+- `run_worker_first` is `true` so the www to apex redirect and the hardened security headers (CSP in `src/security.js`) apply to every page. Adding a new third party script or frame means updating that CSP. Local repair photo previews use `blob:` URLs, which `img-src` allows.
 - Neither `SUBSCRIBE_FROM` nor `FROM` is set, so inquiries go from Resend's onboarding sender (`Seaclusion <onboarding@resend.dev>`), which only delivers to the Resend account email.
 
 TODO: decide on a verified Resend From address and set `SUBSCRIBE_FROM`.

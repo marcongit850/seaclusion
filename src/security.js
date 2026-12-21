@@ -23,7 +23,7 @@ export const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   `script-src 'self' ${GA_INLINE_HASH} ${GA_ORIGINS}`,
   "style-src 'self' 'unsafe-inline'",
-  `img-src 'self' ${GA_ORIGINS}`,
+  `img-src 'self' blob: ${GA_ORIGINS}`,
   "font-src 'self'",
   "media-src 'self'",
   `connect-src 'self' ${GA_ORIGINS}`,

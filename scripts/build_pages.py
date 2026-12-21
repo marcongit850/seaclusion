@@ -353,6 +353,8 @@ def page_shell(page, main):
 </dialog>
 """
     html += footer()
+    for src in page.get("scripts") or []:
+        html += f'<script src="{src}"></script>\n'
     html += "</body>\n</html>\n"
     return html
 
@@ -757,6 +759,68 @@ def tips():
         Hurricane locks are on the balcony doors. To lock or unlock, move the handle to the up position before turning the deadbolt.
       </li>
     </ol>
+  </div>
+</section>
+"""
+    return main
+
+
+def repair():
+    main = """
+<header class="page-hero repair-hero">
+  <div class="wrap">
+    <p class="kicker">For guests staying now</p>
+    <h1>Report a repair</h1>
+    <p class="lede">Tell the owner what needs attention. A photo helps. Each bedroom has a number outside the door.</p>
+  </div>
+</header>
+<section class="section repair-section">
+  <div class="wrap repair-wrap">
+    <div class="form-card repair-card" data-repair-card>
+      <form class="repair-form" data-repair-form action="/api/repair" method="post">
+        <div class="hp" aria-hidden="true">
+          <label for="repair-company">Company</label>
+          <input id="repair-company" name="company" type="text" tabindex="-1" autocomplete="off">
+        </div>
+        <div class="repair-fields">
+          <label for="repair-name">Your name
+            <input id="repair-name" name="name" type="text" autocomplete="name" required maxlength="80">
+          </label>
+          <label for="repair-room">Room or area
+            <input id="repair-room" name="room" type="text" required maxlength="80" placeholder="e.g., Bedroom 4, Kitchen, Elevator, Pool Area" autocomplete="off">
+            <span class="field-help">Each bedroom has a number outside the door. You can also name a bathroom, kitchen, elevator, pool deck, or any other area.</span>
+          </label>
+          <label for="repair-issue">Describe the issue
+            <textarea id="repair-issue" name="issue" required maxlength="4000" placeholder="What is wrong, and where is it?"></textarea>
+          </label>
+          <div class="repair-photos-block">
+            <p class="repair-photos-label" id="repair-photos-label">Add photos <span>(optional, up to 4)</span></p>
+            <p class="field-help">Tap + to take a photo or choose one from your library.</p>
+            <div class="photo-grid" data-photo-grid aria-labelledby="repair-photos-label">
+              <button class="photo-add" type="button" data-photo-add>
+                <span class="photo-add-plus" aria-hidden="true">+</span>
+                <span>Add photo</span>
+              </button>
+            </div>
+            <input class="photo-input" data-photo-input type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+          </div>
+          <label for="repair-contact">Phone or email for follow-up (optional)
+            <input id="repair-contact" name="contact" type="text" maxlength="254" autocomplete="tel" placeholder="So the owner can reach you">
+          </label>
+        </div>
+        <div class="actions">
+          <button class="btn btn-solid repair-submit" type="submit">Send repair request</button>
+        </div>
+        <p class="form-status" data-form-status role="status" aria-live="polite"></p>
+      </form>
+    </div>
+    <div class="form-card repair-success" data-repair-success hidden tabindex="-1">
+      <h2>Thank you</h2>
+      <p>Your repair request was sent. The owner will follow up if needed.</p>
+      <div class="actions">
+        <button class="btn btn-solid repair-submit" type="button" data-repair-again>Report another issue</button>
+      </div>
+    </div>
   </div>
 </section>
 """
@@ -1248,6 +1312,17 @@ PAGES = [
         "body": contact,
     },
     {
+        "path": "/repair/",
+        "file": ROOT / "repair" / "index.html",
+        "title": "Report a Repair | Seaclusion Beach Home",
+        "description": "Guest repair form for Seaclusion. Report an issue in a room or area and send photos to the owner.",
+        "robots": "noindex, nofollow",
+        "cta": False,
+        "unlisted": True,
+        "scripts": ["/repair.js"],
+        "body": repair,
+    },
+    {
         "path": "/guides/",
         "file": ROOT / "guides" / "index.html",
         "title": "Guides | Large Gulf-Front Rentals near Destin | Seaclusion",
@@ -1296,7 +1371,11 @@ PAGES.append(_not_found_page)
 
 
 def write_sitemap():
-    paths = [page["path"] for page in PAGES if page["path"] != "/404.html"]
+    paths = [
+        page["path"]
+        for page in PAGES
+        if page["path"] != "/404.html" and not page.get("unlisted")
+    ]
     urls = []
     for path in paths:
         loc = abs_url(path)
