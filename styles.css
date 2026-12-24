@@ -473,6 +473,7 @@ h3 { font-size: clamp(1.25rem, 1.6vw, 1.5rem); line-height: 1.2; }
   margin: 0;
 }
 
+.amenity-grid h2,
 .amenity-grid h3 {
   font-family: var(--sans);
   font-size: 0.95rem;

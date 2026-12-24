@@ -79,6 +79,12 @@ const pages = [
     title: "Things to Do Near a Miramar Beach",
     image: "/images/gallery/02.jpg",
   },
+  {
+    file: "accessibility/index.html",
+    path: "/accessibility/",
+    h1: "Accessibility at Seaclusion",
+    title: "Accessibility | Seaclusion",
+  },
 ];
 
 function read(file) {
