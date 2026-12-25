@@ -35,7 +35,6 @@ const MAX_WEBM_ELEMENTS = 1000;
 const MAX_WALK_READS = 1000;
 const WALK_WINDOW_BYTES = 64 * 1024;
 const WEBM_SEGMENT_ID = 0x18538067;
-const WEBM_CLUSTER_ID = 0x1f43b675;
 const LIST_DEFAULT = 48;
 const LIST_MAX = 100;
 const DELETE_TTL_SEC = 90 * 24 * 60 * 60;
@@ -1574,7 +1573,7 @@ async function walkWebmRanged(window, start, end, inInfo, patches, budget) {
     const dataStart = offset + id.length + size.length;
     let dataEnd;
     if (unknown) {
-      if (id.value !== WEBM_SEGMENT_ID && id.value !== WEBM_CLUSTER_ID) return false;
+      if (id.value !== WEBM_SEGMENT_ID) return false;
       dataEnd = end;
     } else {
       dataEnd = dataStart + size.value;

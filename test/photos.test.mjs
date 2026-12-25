@@ -1221,8 +1221,15 @@ function webmUnknownSegmentWithGps() {
   const mux = webmElement([0x4d, 0x80], Buffer.from("Lavf-gps-mux"));
   const info = webmElement([0x15, 0x49, 0xa9, 0x66], Buffer.concat([title, mux]));
   const tags = webmElement([0x12, 0x54, 0xc3, 0x67], Buffer.from("GPS-tags-bytes"));
-  const cluster = webmElement([0x1f, 0x43, 0xb6, 0x75], Buffer.from("cluster-media-bytes"), true);
+  const cluster = webmElement([0x1f, 0x43, 0xb6, 0x75], Buffer.from("cluster-media-bytes"));
   const segment = webmElement([0x18, 0x53, 0x80, 0x67], Buffer.concat([info, tags, cluster]), true);
+  return Buffer.concat([Buffer.from(WEBM), segment]);
+}
+
+function webmUnknownClusterThenTags() {
+  const cluster = webmElement([0x1f, 0x43, 0xb6, 0x75], Buffer.from("cluster-media-bytes"), true);
+  const tags = webmElement([0x12, 0x54, 0xc3, 0x67], Buffer.from("GPS-tags-bytes"));
+  const segment = webmElement([0x18, 0x53, 0x80, 0x67], Buffer.concat([cluster, tags]), true);
   return Buffer.concat([Buffer.from(WEBM), segment]);
 }
 
@@ -1251,7 +1258,7 @@ await check("rejects MP4 and WebM files that exceed the metadata walk cap", asyn
   assert.equal(fetchCalls.length, 0);
 });
 
-await check("uploads WebM with unknown Segment and Cluster sizes and scrubs metadata", async () => {
+await check("uploads WebM with unknown Segment size and scrubs metadata", async () => {
   installFetch(async () => okResend());
   const env = envWith(createBucket());
   const raw = webmUnknownSegmentWithGps();
@@ -1273,6 +1280,22 @@ await check("uploads WebM with unknown Segment and Cluster sizes and scrubs meta
   assert.equal(stored.includes(Buffer.from("cluster-media-bytes")), true);
   assert.equal(stored[0], 0x1a);
   assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("_staging/")), false);
+});
+
+await check("rejects WebM with an unknown-size Cluster followed by Tags", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const env = envWith(createBucket());
+  const rejected = await uploadVideo(webmUnknownClusterThenTags(), {
+    company: "",
+    contentType: "video/webm",
+    ip: "203.0.113.219",
+    env,
+  });
+  assert.equal(rejected.response.status, 400);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("_staging/")), false);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("photos/")), false);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("meta/")), false);
+  assert.equal(fetchCalls.length, 0);
 });
 
 await check("rolls back a streamed video if the notice email fails", async () => {
