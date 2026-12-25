@@ -1174,6 +1174,107 @@ await check("enforces the daily video byte budget", async () => {
   assert.equal(fetchCalls.length, 0);
 });
 
+function isoFreeBox() {
+  const box = Buffer.alloc(8);
+  box.writeUInt32BE(8, 0);
+  box.write("free", 4, 4, "ascii");
+  return box;
+}
+
+function mp4WithTinyBoxes(count) {
+  return Buffer.concat([Buffer.from(MP4), ...Array.from({ length: count }, () => isoFreeBox())]);
+}
+
+function encodeEbmlSize(value, length = 0) {
+  if (!length) {
+    for (let sizeLen = 1; sizeLen <= 8; sizeLen += 1) {
+      if (value <= 2 ** (7 * sizeLen) - 2) {
+        length = sizeLen;
+        break;
+      }
+    }
+  }
+  const out = Buffer.alloc(length);
+  let remaining = value;
+  for (let i = length - 1; i >= 0; i -= 1) {
+    out[i] = remaining & 0xff;
+    remaining = Math.floor(remaining / 256);
+  }
+  out[0] |= 1 << (8 - length);
+  return out;
+}
+
+function webmElement(idBytes, payload, unknown = false) {
+  const id = Buffer.from(idBytes);
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const size = unknown ? Buffer.from([0xff]) : encodeEbmlSize(body.length);
+  return Buffer.concat([id, size, body]);
+}
+
+function webmWithElements(count) {
+  const voids = Buffer.concat(Array.from({ length: count }, () => Buffer.from([0xec, 0x80])));
+  return Buffer.concat([Buffer.from(WEBM), webmElement([0x18, 0x53, 0x80, 0x67], voids)]);
+}
+
+function webmUnknownSegmentWithGps() {
+  const title = webmElement([0x7b, 0xa9], Buffer.from("GPSLatitude-fake"));
+  const mux = webmElement([0x4d, 0x80], Buffer.from("Lavf-gps-mux"));
+  const info = webmElement([0x15, 0x49, 0xa9, 0x66], Buffer.concat([title, mux]));
+  const tags = webmElement([0x12, 0x54, 0xc3, 0x67], Buffer.from("GPS-tags-bytes"));
+  const cluster = webmElement([0x1f, 0x43, 0xb6, 0x75], Buffer.from("cluster-media-bytes"), true);
+  const segment = webmElement([0x18, 0x53, 0x80, 0x67], Buffer.concat([info, tags, cluster]), true);
+  return Buffer.concat([Buffer.from(WEBM), segment]);
+}
+
+await check("rejects MP4 and WebM files that exceed the metadata walk cap", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const env = envWith(createBucket());
+  const manyBoxes = await uploadVideo(mp4WithTinyBoxes(1001), {
+    company: "",
+    contentType: "video/mp4",
+    ip: "203.0.113.216",
+    env,
+  });
+  assert.equal(manyBoxes.response.status, 400);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("_staging/")), false);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("photos/")), false);
+
+  const manyElements = await uploadVideo(webmWithElements(1001), {
+    company: "",
+    contentType: "video/webm",
+    ip: "203.0.113.217",
+    env,
+  });
+  assert.equal(manyElements.response.status, 400);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("_staging/")), false);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("photos/")), false);
+  assert.equal(fetchCalls.length, 0);
+});
+
+await check("uploads WebM with unknown Segment and Cluster sizes and scrubs metadata", async () => {
+  installFetch(async () => okResend());
+  const env = envWith(createBucket());
+  const raw = webmUnknownSegmentWithGps();
+  assert.equal(raw.includes(Buffer.from("GPSLatitude-fake")), true);
+  assert.equal(raw.includes(Buffer.from("GPS-tags-bytes")), true);
+  const uploaded = await uploadVideo(raw, {
+    company: "",
+    contentType: "video/webm",
+    ip: "203.0.113.218",
+    env,
+  });
+  assert.equal(uploaded.response.status, 200);
+  assert.equal(uploaded.json.photo.contentType, "video/webm");
+  const stored = Buffer.from(env.GUEST_PHOTOS.store.get(`photos/${uploaded.json.photo.id}.webm`).bytes);
+  assert.equal(stored.length, raw.length);
+  assert.equal(stored.includes(Buffer.from("GPSLatitude-fake")), false);
+  assert.equal(stored.includes(Buffer.from("Lavf-gps-mux")), false);
+  assert.equal(stored.includes(Buffer.from("GPS-tags-bytes")), false);
+  assert.equal(stored.includes(Buffer.from("cluster-media-bytes")), true);
+  assert.equal(stored[0], 0x1a);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("_staging/")), false);
+});
+
 await check("rolls back a streamed video if the notice email fails", async () => {
   installFetch(async () => new Response(JSON.stringify({ name: "application_error" }), { status: 502 }));
   const bucket = createBucket();

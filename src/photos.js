@@ -30,6 +30,12 @@ const VIDEO_PART_SIZE = 5 * 1024 * 1024;
 const VIDEO_SNIFF_BYTES = 64 * 1024;
 const MAX_MOOV_BYTES = 10 * 1024 * 1024;
 const MAX_WEB_META_BYTES = 10 * 1024 * 1024;
+const MAX_ISO_TOP_LEVEL_BOXES = 1000;
+const MAX_WEBM_ELEMENTS = 1000;
+const MAX_WALK_READS = 1000;
+const WALK_WINDOW_BYTES = 64 * 1024;
+const WEBM_SEGMENT_ID = 0x18538067;
+const WEBM_CLUSTER_ID = 0x1f43b675;
 const LIST_DEFAULT = 48;
 const LIST_MAX = 100;
 const DELETE_TTL_SEC = 90 * 24 * 60 * 60;
@@ -1475,12 +1481,44 @@ function sniffVideoPrefix(bytes, complete) {
   return sniffVideo(bytes);
 }
 
+function createWalkBudget() {
+  return { reads: 0, items: 0 };
+}
+
+function createRangeWindow(bucket, key, fileSize, budget) {
+  let cacheStart = 0;
+  let cache = null;
+  return {
+    async read(offset, length) {
+      if (length <= 0) return new Uint8Array();
+      if (offset < 0 || offset + length > fileSize) return null;
+      if (cache && offset >= cacheStart && offset + length <= cacheStart + cache.length) {
+        return cache.subarray(offset - cacheStart, offset - cacheStart + length);
+      }
+      budget.reads += 1;
+      if (budget.reads > MAX_WALK_READS) return null;
+      const fetchLen = length > WALK_WINDOW_BYTES
+        ? length
+        : Math.min(fileSize - offset, Math.max(length, WALK_WINDOW_BYTES));
+      const got = await readObjectRange(bucket, key, offset, fetchLen);
+      if (!got || got.byteLength < length) return null;
+      cacheStart = offset;
+      cache = got;
+      return got.subarray(0, length);
+    },
+  };
+}
+
 async function collectIsoPatches(bucket, key, fileSize) {
   const patches = [];
+  const budget = createWalkBudget();
+  const window = createRangeWindow(bucket, key, fileSize, budget);
   let offset = 0;
   let sawFtyp = false;
   while (offset + 8 <= fileSize) {
-    const header = await readObjectRange(bucket, key, offset, Math.min(16, fileSize - offset));
+    budget.items += 1;
+    if (budget.items > MAX_ISO_TOP_LEVEL_BOXES) return null;
+    const header = await window.read(offset, Math.min(16, fileSize - offset));
     const box = parseIsoBoxAt(header, offset, fileSize);
     if (!box) return null;
     if (offset === 0 && box.type !== "ftyp") return null;
@@ -1494,7 +1532,7 @@ async function collectIsoPatches(bucket, key, fileSize) {
       });
     } else if (box.type === "uuid") {
       const sampleLen = Math.min(box.size, box.header + 16 + 4096);
-      const sample = await readObjectRange(bucket, key, box.offset, sampleLen);
+      const sample = await window.read(box.offset, sampleLen);
       if (!sample) return null;
       if (boxContainsMetadata(sample, { ...box, offset: 0 })) {
         patches.push({
@@ -1506,7 +1544,7 @@ async function collectIsoPatches(bucket, key, fileSize) {
       }
     } else if (box.type === "moov" || ISO_CONTAINERS.has(box.type)) {
       if (box.size > MAX_MOOV_BYTES) return null;
-      const raw = await readObjectRange(bucket, key, box.offset, box.size);
+      const raw = await window.read(box.offset, box.size);
       if (!raw) return null;
       const copy = new Uint8Array(raw);
       let childStart = box.header;
@@ -1520,35 +1558,44 @@ async function collectIsoPatches(bucket, key, fileSize) {
   return patches;
 }
 
-async function walkWebmRanged(bucket, key, start, end, inInfo, patches) {
+async function walkWebmRanged(window, start, end, inInfo, patches, budget) {
   let offset = start;
   while (offset < end) {
+    budget.items += 1;
+    if (budget.items > MAX_WEBM_ELEMENTS) return false;
     const probeLen = Math.min(16, end - offset);
-    const probe = await readObjectRange(bucket, key, offset, probeLen);
+    const probe = await window.read(offset, probeLen);
     if (!probe) return false;
     const id = readEbmlVint(probe, 0, true);
     if (!id) return false;
     const size = readEbmlVint(probe, id.length, false);
     if (!size) return false;
     const unknown = size.value === (2 ** (7 * size.length) - 1);
-    if (unknown) return false;
     const dataStart = offset + id.length + size.length;
-    const dataEnd = dataStart + size.value;
-    if (dataEnd > end) return false;
+    let dataEnd;
+    if (unknown) {
+      if (id.value !== WEBM_SEGMENT_ID && id.value !== WEBM_CLUSTER_ID) return false;
+      dataEnd = end;
+    } else {
+      dataEnd = dataStart + size.value;
+    }
+    if (dataStart > end || dataEnd > end || dataEnd < dataStart) return false;
     const totalLen = dataEnd - offset;
     if (id.value === 0x1254c367) {
+      if (unknown) return false;
       const patch = makeVoidPatch(offset, totalLen);
       if (!patch) return false;
       patches.push(patch);
     } else if (id.value === 0x1549a966) {
-      if (size.value > MAX_WEB_META_BYTES) return false;
-      if (!(await walkWebmRanged(bucket, key, dataStart, dataEnd, true, patches))) return false;
+      if (unknown || size.value > MAX_WEB_META_BYTES) return false;
+      if (!(await walkWebmRanged(window, dataStart, dataEnd, true, patches, budget))) return false;
     } else if (inInfo && (id.value === 0x7ba9 || id.value === 0x4d80 || id.value === 0x5741)) {
+      if (unknown) return false;
       const patch = makeVoidPatch(offset, totalLen);
       if (!patch) return false;
       patches.push(patch);
-    } else if (id.value === 0x18538067) {
-      if (!(await walkWebmRanged(bucket, key, dataStart, dataEnd, false, patches))) return false;
+    } else if (id.value === WEBM_SEGMENT_ID) {
+      if (!(await walkWebmRanged(window, dataStart, dataEnd, false, patches, budget))) return false;
     }
     offset = dataEnd;
   }
@@ -1556,14 +1603,16 @@ async function walkWebmRanged(bucket, key, start, end, inInfo, patches) {
 }
 
 async function collectWebmPatches(bucket, key, fileSize) {
-  const prefix = await readObjectRange(bucket, key, 0, Math.min(VIDEO_SNIFF_BYTES, fileSize));
+  const budget = createWalkBudget();
+  const window = createRangeWindow(bucket, key, fileSize, budget);
+  const prefix = await window.read(0, Math.min(VIDEO_SNIFF_BYTES, fileSize));
   if (!prefix || webmDocType(prefix) !== "webm") return null;
   const headerSize = readEbmlVint(prefix, 4, false);
   if (!headerSize) return null;
   const start = 4 + headerSize.length + headerSize.value;
   if (start > fileSize) return null;
   const patches = [];
-  if (!(await walkWebmRanged(bucket, key, start, fileSize, false, patches))) return null;
+  if (!(await walkWebmRanged(window, start, fileSize, false, patches, budget))) return null;
   return patches;
 }
 
