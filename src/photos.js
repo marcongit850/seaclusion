@@ -1,10 +1,12 @@
-// Guest photo gallery: GET/POST /api/photos, image streaming, and signed removal.
+// Guest photo and short-video gallery: GET/POST /api/photos, media streaming,
+// and signed removal.
 //
 // Storage: R2 binding GUEST_PHOTOS, bucket seaclusion-guest-photos.
-// Photos live at photos/<id>.<ext> with custom metadata. A JSON copy is also
-// stored at meta/<id>.json. Newest-first listing uses _index/<invTs>-<id>
+// Photos and videos live at photos/<id>.<ext> with custom metadata. A JSON copy
+// is also stored at meta/<id>.json. Newest-first listing uses _index/<invTs>-<id>
 // so pagination can use R2 list() without scanning the whole bucket.
 // Daily upload counts live at _meta/daily-YYYY-MM-DD.json.
+// Existing records without kind default to "photo".
 //
 // Mail uses the same Resend secrets as /api/contact and /api/repair.
 // Delete links are HMAC-SHA256 signed with PHOTOS_ADMIN_SECRET when set,
@@ -13,8 +15,9 @@
 import { fromAddress } from "./contact.js";
 import { formatCentralTime } from "./repair.js";
 
-const MAX_BODY = 8_000_000;
+const MAX_BODY = 52_000_000;
 const MAX_PHOTO_BYTES = 5_000_000;
+const MAX_VIDEO_BYTES = 50_000_000;
 const MAX_NAME = 80;
 const MAX_CAPTION = 140;
 const WINDOW_MS = 10 * 60 * 1000;
@@ -31,6 +34,14 @@ const SIG_RE = /^[a-f0-9]{64}$/;
 const CANONICAL_ORIGIN = "https://seaclusion.house";
 const DELETE_DOMAIN = "seaclusion-photos-delete-v1";
 const IMAGE_EXTS = ["jpg", "png", "webp"];
+const VIDEO_EXTS = ["mp4", "mov", "webm"];
+const MEDIA_EXTS = [...IMAGE_EXTS, ...VIDEO_EXTS];
+const VIDEO_TYPES = {
+  "video/mp4": { mime: "video/mp4", ext: "mp4" },
+  "video/quicktime": { mime: "video/quicktime", ext: "mov" },
+  "video/mov": { mime: "video/quicktime", ext: "mov" },
+  "video/webm": { mime: "video/webm", ext: "webm" },
+};
 const INDEX_RE = /^_index\/(\d{16})-([A-Za-z0-9_-]{8,80})$/;
 const recentHits = new Map();
 
@@ -159,6 +170,60 @@ export function sniffImage(bytes) {
     return { mime: "image/webp", ext: "webp" };
   }
   return null;
+}
+
+function hasFtypBox(bytes) {
+  return (
+    bytes.length >= 8 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  );
+}
+
+function hasWebmHeader(bytes) {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  );
+}
+
+function isoBrand(bytes) {
+  if (bytes.length < 12) return "";
+  return String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+}
+
+export function sniffVideo(bytes, declaredType = "", filename = "") {
+  const declared = String(declaredType || "").toLowerCase();
+  const name = String(filename || "").toLowerCase();
+  if (hasFtypBox(bytes)) {
+    const wantsMov =
+      declared === "video/quicktime" ||
+      declared === "video/mov" ||
+      (!declared && (name.endsWith(".mov") || isoBrand(bytes) === "qt  "));
+    if (wantsMov) return { mime: "video/quicktime", ext: "mov", kind: "video" };
+    return { mime: "video/mp4", ext: "mp4", kind: "video" };
+  }
+  if (hasWebmHeader(bytes)) {
+    return { mime: "video/webm", ext: "webm", kind: "video" };
+  }
+  return null;
+}
+
+function declaredMediaType(value) {
+  const declared = String(value || "").toLowerCase().trim();
+  if (!declared) return "";
+  if (declared === "image/jpg") return "image/jpeg";
+  if (declared === "video/mov") return "video/quicktime";
+  return declared;
+}
+
+function mediaKind(record) {
+  return record && record.kind === "video" ? "video" : "photo";
 }
 
 function concatBytes(parts) {
@@ -430,6 +495,8 @@ function publicPhoto(record) {
     guestName: record.guestName || "",
     caption: record.caption || "",
     uploadedAt: record.uploadedAt || "",
+    kind: mediaKind(record),
+    contentType: record.contentType || "",
   };
 }
 
@@ -457,7 +524,7 @@ async function readJsonObject(bucket, key) {
 async function readMeta(bucket, id) {
   const stored = await readJsonObject(bucket, metaKey(id));
   if (stored && stored.id === id) return stored;
-  for (const ext of IMAGE_EXTS) {
+  for (const ext of MEDIA_EXTS) {
     const object = typeof bucket.head === "function"
       ? await bucket.head(photoKey(id, ext))
       : await bucket.get(photoKey(id, ext));
@@ -466,6 +533,7 @@ async function readMeta(bucket, id) {
     return {
       id,
       ext,
+      kind: meta.kind || (VIDEO_EXTS.includes(ext) ? "video" : "photo"),
       contentType: meta.contentType || (object.httpMetadata && object.httpMetadata.contentType) || "",
       guestName: meta.guestName || "",
       caption: meta.caption || "",
@@ -477,20 +545,24 @@ async function readMeta(bucket, id) {
   return null;
 }
 
-async function findPhotoObject(bucket, id) {
+async function findPhotoObject(bucket, id, range) {
   const meta = await readMeta(bucket, id);
-  if (meta && meta.ext && IMAGE_EXTS.includes(meta.ext)) {
-    const object = await bucket.get(photoKey(id, meta.ext));
+  const getObject = (ext) => (
+    range ? bucket.get(photoKey(id, ext), { range }) : bucket.get(photoKey(id, ext))
+  );
+  if (meta && meta.ext && MEDIA_EXTS.includes(meta.ext)) {
+    const object = await getObject(meta.ext);
     if (object) return { object, meta };
   }
-  for (const ext of IMAGE_EXTS) {
-    const object = await bucket.get(photoKey(id, ext));
+  for (const ext of MEDIA_EXTS) {
+    const object = await getObject(ext);
     if (object) {
       return {
         object,
         meta: meta || {
           id,
           ext,
+          kind: VIDEO_EXTS.includes(ext) ? "video" : "photo",
           contentType: (object.httpMetadata && object.httpMetadata.contentType) || "",
           guestName: (object.customMetadata && object.customMetadata.guestName) || "",
           caption: (object.customMetadata && object.customMetadata.caption) || "",
@@ -539,7 +611,7 @@ async function bumpDailyUploadCount(bucket) {
 async function deleteStoredPhoto(bucket, record) {
   if (!record || !record.id) return;
   if (record.ext) await bucket.delete(photoKey(record.id, record.ext));
-  for (const extra of IMAGE_EXTS) {
+  for (const extra of MEDIA_EXTS) {
     if (extra !== record.ext) await bucket.delete(photoKey(record.id, extra));
   }
   await bucket.delete(metaKey(record.id));
@@ -550,10 +622,10 @@ async function readStreamLimited(request, maxBytes) {
   if (!request.body || typeof request.body.getReader !== "function") {
     try {
       const bytes = new Uint8Array(await request.arrayBuffer());
-      if (bytes.byteLength > maxBytes) return { error: "That photo is too large.", status: 413 };
+      if (bytes.byteLength > maxBytes) return { error: "That file is too large.", status: 413 };
       return { bytes };
     } catch {
-      return { error: "Could not read that photo.", status: 400 };
+      return { error: "Could not read that file.", status: 400 };
     }
   }
   const reader = request.body.getReader();
@@ -571,12 +643,12 @@ async function readStreamLimited(request, maxBytes) {
         } catch {
           // The client may already have closed the stream.
         }
-        return { error: "That photo is too large.", status: 413 };
+        return { error: "That file is too large.", status: 413 };
       }
       chunks.push(chunk);
     }
   } catch {
-    return { error: "Could not read that photo.", status: 400 };
+    return { error: "Could not read that file.", status: 400 };
   }
   return { bytes: concatBytes(chunks) };
 }
@@ -586,31 +658,28 @@ async function parseUpload(request) {
   const lengthHeaderRaw = request.headers.get("content-length");
   const lengthHeader = Number(lengthHeaderRaw || 0);
   if (lengthHeaderRaw && lengthHeader > MAX_BODY) {
-    return { error: "That photo is too large.", status: 413 };
+    return { error: "That file is too large.", status: 413 };
   }
 
-  let source = request;
-  if (!lengthHeaderRaw) {
-    const limited = await readStreamLimited(request, MAX_BODY);
-    if (limited.error) return limited;
-    source = new Request(request.url, {
-      method: request.method,
-      headers: request.headers,
-      body: limited.bytes,
-    });
-  }
+  const limited = await readStreamLimited(request, MAX_BODY);
+  if (limited.error) return limited;
+  const source = new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body: limited.bytes,
+  });
 
   if (type.includes("multipart/form-data")) {
     let form;
     try {
       form = await source.formData();
     } catch {
-      return { error: "Could not read that photo.", status: 400 };
+      return { error: "Could not read that file.", status: 400 };
     }
     const honeypot = singleLine(form.get("company") || form.get("hp_field") || form.get("website"));
-    const file = form.get("photo") || form.get("image") || form.get("file");
+    const file = form.get("photo") || form.get("image") || form.get("file") || form.get("video");
     if (!file || typeof file === "string" || typeof file.arrayBuffer !== "function") {
-      return { error: "Please choose a photo to upload.", status: 400, honeypot };
+      return { error: "Please choose a photo or video to upload.", status: 400, honeypot };
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     return {
@@ -619,6 +688,7 @@ async function parseUpload(request) {
       caption: singleLine(form.get("caption")),
       source: singleLine(form.get("source")),
       declaredType: singleLine(file.type || "").toLowerCase(),
+      filename: singleLine(file.name || ""),
       bytes,
     };
   }
@@ -628,57 +698,64 @@ async function parseUpload(request) {
     try {
       raw = await source.text();
     } catch {
-      return { error: "Could not read that photo.", status: 400 };
+      return { error: "Could not read that file.", status: 400 };
     }
-    if (raw.length > MAX_BODY) return { error: "That photo is too large.", status: 413 };
+    if (raw.length > MAX_BODY) return { error: "That file is too large.", status: 413 };
     let data;
     try {
       data = JSON.parse(raw);
     } catch {
-      return { error: "Could not read that photo.", status: 400 };
+      return { error: "Could not read that file.", status: 400 };
     }
     if (!data || typeof data !== "object" || Array.isArray(data)) {
-      return { error: "Could not read that photo.", status: 400 };
+      return { error: "Could not read that file.", status: 400 };
     }
-    let content = String(data.content || data.data || data.photo || "");
+    let content = String(data.content || data.data || data.photo || data.video || "");
     let declaredType = singleLine(data.type || data.mime || data.contentType || "").toLowerCase();
-    const dataUrl = content.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
+    const dataUrl = content.match(/^data:((?:image|video)\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
     if (dataUrl) {
       if (!declaredType) declaredType = dataUrl[1].toLowerCase();
       content = dataUrl[2];
     }
     const bytes = decodeBase64(content);
-    if (!bytes) return { error: "That photo could not be read. Please try again.", status: 400 };
+    if (!bytes) return { error: "That file could not be read. Please try again.", status: 400 };
     return {
       honeypot: singleLine(data.company || data.hp_field || data.website),
       guestName: singleLine(data.guestName || data.name),
       caption: singleLine(data.caption),
       source: singleLine(data.source),
       declaredType,
+      filename: singleLine(data.filename || data.name || ""),
       bytes,
     };
   }
 
-  return { error: "Could not read that photo.", status: 415 };
+  return { error: "Could not read that file.", status: 415 };
 }
 
 function photoEmailText(fields) {
+  const noun = fields.kind === "video" ? "video" : "photo";
+  const heading = fields.kind === "video" ? "Guest Video Upload" : "Guest Photo Upload";
   const lines = [
     "SeaClusion Beach Home",
-    "Guest Photo Upload",
+    heading,
     "",
+    `Type: ${fields.kind === "video" ? "Video" : "Photo"}`,
     `Guest Name: ${fields.guestName || "Not provided"}`,
     `Caption: ${fields.caption || "None"}`,
     `Submitted: ${fields.submitted}`,
     `View the gallery: ${fields.galleryUrl}`,
-    `View this photo: ${fields.imageUrl}`,
-    `Remove this photo: ${fields.removeUrl}`,
+    `View this ${noun}: ${fields.imageUrl}`,
+    `Remove this ${noun}: ${fields.removeUrl}`,
   ];
   return lines.join("\n");
 }
 
 function photoEmailHtml(fields) {
+  const noun = fields.kind === "video" ? "video" : "photo";
+  const heading = fields.kind === "video" ? "Guest Video Upload" : "Guest Photo Upload";
   const rows = [
+    ["Type", fields.kind === "video" ? "Video" : "Photo"],
     ["Guest Name", fields.guestName || "Not provided"],
     ["Caption", fields.caption || "None"],
     ["Submitted", fields.submitted],
@@ -690,13 +767,16 @@ function photoEmailHtml(fields) {
       </tr>`,
     )
     .join("");
+  const preview = fields.kind === "video"
+    ? `<p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;color:#17262a;">A guest uploaded a short video. Open the link below to watch it.</p>`
+    : `<img src="${escapeHtml(fields.imageUrl)}" alt="Guest photo" width="560" style="display:block;width:100%;max-width:560px;height:auto;border:1px solid #e4d9c9;">`;
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Guest photo upload</title>
+  <title>Guest ${noun} upload</title>
 </head>
 <body style="margin:0;padding:0;background:#f3eee6;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f3eee6;">
@@ -706,7 +786,7 @@ function photoEmailHtml(fields) {
           <tr>
             <td style="padding:28px 28px 20px;background:#0e4c56;">
               <p style="margin:0;font-family:Georgia,'Times New Roman',serif;font-size:22px;line-height:1.3;color:#f7f3ec;">SeaClusion Beach Home</p>
-              <p style="margin:8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;letter-spacing:0.08em;text-transform:uppercase;color:#f3eee6;">Guest Photo Upload</p>
+              <p style="margin:8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;letter-spacing:0.08em;text-transform:uppercase;color:#f3eee6;">${heading}</p>
             </td>
           </tr>
           <tr>
@@ -718,14 +798,14 @@ function photoEmailHtml(fields) {
           </tr>
           <tr>
             <td style="padding:16px 28px 8px;">
-              <img src="${escapeHtml(fields.imageUrl)}" alt="Guest photo" width="560" style="display:block;width:100%;max-width:560px;height:auto;border:1px solid #e4d9c9;">
+              ${preview}
             </td>
           </tr>
           <tr>
             <td style="padding:16px 28px 28px;">
               <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;"><a href="${escapeHtml(fields.galleryUrl)}" style="color:#0e4c56;">View the guest photo gallery</a></p>
-              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;"><a href="${escapeHtml(fields.imageUrl)}" style="color:#0e4c56;">Open this photo</a></p>
-              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;"><a href="${escapeHtml(fields.removeUrl)}" style="color:#8d3b32;">Remove this photo</a></p>
+              <p style="margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;"><a href="${escapeHtml(fields.imageUrl)}" style="color:#0e4c56;">Open this ${noun}</a></p>
+              <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.5;"><a href="${escapeHtml(fields.removeUrl)}" style="color:#8d3b32;">Remove this ${noun}</a></p>
             </td>
           </tr>
         </table>
@@ -747,7 +827,10 @@ async function sendPhotoEmail(env, record, bytes) {
   if (!sig) {
     return { ok: false, status: 503, error: "Photo uploads are not available right now." };
   }
+  const kind = mediaKind(record);
+  const noun = kind === "video" ? "Video" : "Photo";
   const fields = {
+    kind,
     guestName: record.guestName,
     caption: record.caption,
     submitted: formatCentralTime(new Date(record.uploadedAt)),
@@ -759,15 +842,17 @@ async function sendPhotoEmail(env, record, bytes) {
     from: fromAddress(env),
     to: [to],
     subject: record.guestName
-      ? `SeaClusion Guest Photo from ${record.guestName}`
-      : "SeaClusion Guest Photo",
+      ? `SeaClusion Guest ${noun} from ${record.guestName}`
+      : `SeaClusion Guest ${noun}`,
     text: photoEmailText(fields),
     html: photoEmailHtml(fields),
-    attachments: [{
+  };
+  if (kind !== "video") {
+    payload.attachments = [{
       filename: `guest-photo-${record.id}.${record.ext}`,
       content: bytesToBase64(bytes),
-    }],
-  };
+    }];
+  }
 
   let upstream;
   try {
@@ -826,7 +911,44 @@ async function handleList(request, env) {
   }, 200, cache);
 }
 
-async function handleImage(env, id) {
+function parseByteRange(header, size) {
+  const raw = String(header || "").trim();
+  if (!raw) return { type: "full" };
+  if (!/^bytes=/i.test(raw)) return { type: "full" };
+  const spec = raw.slice(raw.indexOf("=") + 1).trim();
+  if (!spec || spec.includes(",")) return { type: "invalid" };
+  const match = spec.match(/^(\d*)-(\d*)$/);
+  if (!match) return { type: "invalid" };
+  const startRaw = match[1];
+  const endRaw = match[2];
+  if (!startRaw && !endRaw) return { type: "invalid" };
+  if (!Number.isFinite(size) || size < 0) return { type: "invalid" };
+  if (!startRaw) {
+    const suffix = Number(endRaw);
+    if (!Number.isInteger(suffix) || suffix <= 0 || size === 0) return { type: "invalid" };
+    const length = Math.min(suffix, size);
+    return { type: "partial", offset: size - length, length };
+  }
+  const start = Number(startRaw);
+  if (!Number.isInteger(start) || start < 0 || start >= size) return { type: "invalid" };
+  let end = endRaw === "" ? size - 1 : Number(endRaw);
+  if (!Number.isInteger(end) || end < start) return { type: "invalid" };
+  if (end >= size) end = size - 1;
+  return { type: "partial", offset: start, length: end - start + 1 };
+}
+
+function mediaHeaders(contentType, extra = {}) {
+  return {
+    "content-type": contentType,
+    "content-disposition": "inline",
+    "accept-ranges": "bytes",
+    "x-content-type-options": "nosniff",
+    "cache-control": "public, max-age=300, must-revalidate",
+    ...extra,
+  };
+}
+
+async function handleImage(request, env, id) {
   if (!validPhotoId(id)) {
     return new Response("Not found", {
       status: 404,
@@ -850,13 +972,44 @@ async function handleImage(env, id) {
   const contentType = found.meta.contentType ||
     (found.object.httpMetadata && found.object.httpMetadata.contentType) ||
     "application/octet-stream";
-  return new Response(found.object.body, {
+  const size = Number(found.object.size || found.meta.size || 0);
+  const range = parseByteRange(request.headers.get("range"), size);
+  const headOnly = request.method === "HEAD";
+
+  if (range.type === "invalid") {
+    return new Response(headOnly ? null : "Range not satisfiable", {
+      status: 416,
+      headers: mediaHeaders(contentType, {
+        "content-range": `bytes */${size}`,
+        "content-length": "0",
+        "cache-control": "no-store",
+      }),
+    });
+  }
+
+  if (range.type === "partial") {
+    const ranged = await findPhotoObject(bucket, id, { offset: range.offset, length: range.length });
+    if (!ranged) {
+      return new Response("Not found", {
+        status: 404,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+    const end = range.offset + range.length - 1;
+    return new Response(headOnly ? null : ranged.object.body, {
+      status: 206,
+      headers: mediaHeaders(contentType, {
+        "content-range": `bytes ${range.offset}-${end}/${size}`,
+        "content-length": String(range.length),
+      }),
+    });
+  }
+
+  return new Response(headOnly ? null : found.object.body, {
     status: 200,
-    headers: {
-      "content-type": contentType,
-      "x-content-type-options": "nosniff",
-      "cache-control": "public, max-age=300, must-revalidate",
-    },
+    headers: mediaHeaders(contentType, {
+      "content-length": String(size),
+    }),
   });
 }
 
@@ -885,19 +1038,42 @@ async function handleUpload(request, env) {
     return json({ ok: false, error: "That caption is too long." }, 400);
   }
   if (!parsed.bytes || !parsed.bytes.length) {
-    return json({ ok: false, error: "Please choose a photo to upload." }, 400);
-  }
-  if (parsed.bytes.length > MAX_PHOTO_BYTES) {
-    return json({ ok: false, error: "That photo is too large. Please try a smaller photo." }, 413);
+    return json({ ok: false, error: "Please choose a photo or video to upload." }, 400);
   }
 
-  const sniffed = sniffImage(parsed.bytes);
-  if (!sniffed) {
-    return json({ ok: false, error: "Please upload a JPEG, PNG, or WebP photo." }, 400);
-  }
-  const cleaned = stripImageMetadata(parsed.bytes, sniffed);
-  if (!cleaned || !sniffImage(cleaned)) {
-    return json({ ok: false, error: "Please upload a JPEG, PNG, or WebP photo." }, 400);
+  const declared = declaredMediaType(parsed.declaredType);
+  const sniffedImage = sniffImage(parsed.bytes);
+  const sniffedVideo = sniffVideo(parsed.bytes, parsed.declaredType, parsed.filename);
+  let kind = "";
+  let storedBytes = parsed.bytes;
+  let storedType = null;
+
+  if (sniffedImage) {
+    if (declared && declared !== sniffedImage.mime) {
+      return json({ ok: false, error: "That file type does not match the photo or video contents." }, 400);
+    }
+    if (parsed.bytes.length > MAX_PHOTO_BYTES) {
+      return json({ ok: false, error: "That photo is too large. Please try a smaller photo." }, 413);
+    }
+    const cleaned = stripImageMetadata(parsed.bytes, sniffedImage);
+    if (!cleaned || !sniffImage(cleaned)) {
+      return json({ ok: false, error: "Please upload a JPEG, PNG, or WebP photo." }, 400);
+    }
+    kind = "photo";
+    storedBytes = cleaned;
+    storedType = sniffedImage;
+  } else if (sniffedVideo) {
+    const declaredVideo = VIDEO_TYPES[declared] || null;
+    if (declared && (!declaredVideo || declaredVideo.mime !== sniffedVideo.mime)) {
+      return json({ ok: false, error: "That file type does not match the photo or video contents." }, 400);
+    }
+    if (parsed.bytes.length > MAX_VIDEO_BYTES) {
+      return json({ ok: false, error: "That video is too large. Please try a shorter video up to 50 MB." }, 413);
+    }
+    kind = "video";
+    storedType = sniffedVideo;
+  } else {
+    return json({ ok: false, error: "Please upload a JPEG, PNG, or WebP photo, or an MP4, MOV, or WebM video." }, 400);
   }
 
   const source = parsed.source === "camera" || parsed.source === "library" ? parsed.source : "";
@@ -905,17 +1081,19 @@ async function handleUpload(request, env) {
   const uploadedAt = new Date().toISOString();
   const record = {
     id,
-    ext: sniffed.ext,
-    contentType: sniffed.mime,
+    ext: storedType.ext,
+    kind,
+    contentType: storedType.mime,
     guestName: parsed.guestName,
     caption: parsed.caption,
     uploadedAt,
-    size: cleaned.length,
+    size: storedBytes.length,
     source,
     indexKey: indexKey(uploadedAt, id),
   };
   const customMetadata = {
     id,
+    kind,
     guestName: record.guestName,
     caption: record.caption,
     uploadedAt,
@@ -924,8 +1102,8 @@ async function handleUpload(request, env) {
   };
   if (source) customMetadata.source = source;
 
-  await bucket.put(photoKey(id, sniffed.ext), cleaned, {
-    httpMetadata: { contentType: sniffed.mime },
+  await bucket.put(photoKey(id, storedType.ext), storedBytes, {
+    httpMetadata: { contentType: storedType.mime },
     customMetadata,
   });
   await bucket.put(metaKey(id), JSON.stringify(record), {
@@ -936,7 +1114,7 @@ async function handleUpload(request, env) {
     customMetadata: { id, uploadedAt },
   });
 
-  const mailed = await sendPhotoEmailWithRetry(env, record, cleaned);
+  const mailed = await sendPhotoEmailWithRetry(env, record, storedBytes);
   if (!mailed.ok) {
     await deleteStoredPhoto(bucket, record);
     return json({ ok: false, error: mailed.error }, mailed.status === 503 ? 503 : 502);
@@ -947,20 +1125,25 @@ async function handleUpload(request, env) {
 }
 
 function confirmRemovePage(record, id, exp, sig) {
+  const video = mediaKind(record) === "video";
+  const noun = video ? "video" : "photo";
   const name = record.guestName ? `<p>Guest: ${escapeHtml(record.guestName)}</p>` : "";
   const caption = record.caption ? `<p>${escapeHtml(record.caption)}</p>` : "";
+  const preview = video
+    ? `<p><video src="/api/photos/image/${escapeHtml(id)}" controls playsinline preload="metadata" width="640"></video></p>`
+    : `<p><img src="/api/photos/image/${escapeHtml(id)}" alt="Guest photo to remove" width="640"></p>`;
   return htmlPage(
-    "Remove this photo",
-    `<h1>Remove this photo?</h1>
-    <p>This photo will be deleted from the guest gallery. Email scanners cannot remove it from this page.</p>
-    <p><img src="/api/photos/image/${escapeHtml(id)}" alt="Guest photo to remove" width="640"></p>
+    `Remove this ${noun}`,
+    `<h1>Remove this ${noun}?</h1>
+    <p>This ${noun} will be deleted from the guest gallery. Email scanners cannot remove it from this page.</p>
+    ${preview}
     ${name}
     ${caption}
     <form method="post" action="/api/photos/remove">
       <input type="hidden" name="id" value="${escapeHtml(id)}">
       <input type="hidden" name="exp" value="${escapeHtml(String(exp))}">
       <input type="hidden" name="sig" value="${escapeHtml(sig)}">
-      <p><button class="btn btn-solid" type="submit">Delete Photo</button></p>
+      <p><button class="btn btn-solid" type="submit">Delete ${video ? "Video" : "Photo"}</button></p>
     </form>
     <p><a href="/photos/">Back to the guest gallery</a></p>`,
     200,
@@ -1037,8 +1220,8 @@ async function handleRemove(request, env) {
   if (asJson) return json({ ok: true }, 200);
   return htmlPage(
     "Photo removed",
-    `<h1>Photo removed</h1>
-    <p>That guest photo is no longer in the gallery.</p>
+    `<h1>${mediaKind(found.meta) === "video" ? "Video" : "Photo"} removed</h1>
+    <p>That guest ${mediaKind(found.meta) === "video" ? "video" : "photo"} is no longer in the gallery.</p>
     <p><a href="/photos/">Back to the guest gallery</a></p>`,
     200,
   );
@@ -1059,7 +1242,7 @@ export async function handlePhotos(request, env = {}) {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return json({ ok: false, error: "Use GET to load a photo." }, 405);
     }
-    return handleImage(env, imageMatch[1]);
+    return handleImage(request, env, imageMatch[1]);
   }
 
   if (pathname === "/api/photos/remove") {

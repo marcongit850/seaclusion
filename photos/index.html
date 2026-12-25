@@ -12,7 +12,7 @@
     gtag('config', 'G-HC0CM00BN2');
   </script>
   <title>Guest Photos | Seaclusion Beach Home in Miramar Beach</title>
-  <meta name="description" content="Share photos from your stay at Seaclusion, a 9-bedroom gulf-front vacation rental at 330 Tango Mar Drive, Miramar Beach. Browse guest pictures from the house, pool, and beach.">
+  <meta name="description" content="Share photos and short videos from your stay at Seaclusion, a 9-bedroom gulf-front vacation rental at 330 Tango Mar Drive, Miramar Beach. Browse guest pictures from the house, pool, and beach.">
   <meta name="robots" content="index,follow">
   <link rel="canonical" href="https://seaclusion.house/photos/">
   <meta property="og:title" content="Guest Photos | Seaclusion Beach Home in Miramar Beach">
@@ -62,14 +62,14 @@
     <p class="crumbs"><a href="/">Home</a> <span aria-hidden="true">/</span> Guest photos</p>
     <p class="kicker">From stays at the house</p>
     <h1>Guest photos from Seaclusion</h1>
-    <p class="lede">Share a picture from your visit to 330 Tango Mar Drive, Miramar Beach. Add a name and a short caption if you like. New photos appear in the gallery below.</p>
+    <p class="lede">Share a picture or short video from your visit to 330 Tango Mar Drive, Miramar Beach. Add a name and a short caption if you like. New uploads appear in the gallery below.</p>
   </div>
 </header>
 <section class="section photos-section">
   <div class="wrap photos-wrap">
     <div class="form-card photos-card">
-      <h2>Add your photos</h2>
-      <p class="field-help">Take a photo with the camera, or choose one or more pictures from your photo library. Photos are resized on your phone before they upload.</p>
+      <h2>Add a photo or video</h2>
+      <p class="field-help">Take a photo or video with the camera, or choose from your library. Photos can be up to 5 MB. Short videos can be up to 50 MB in MP4, MOV, or WebM. Photos are resized on your phone before they upload.</p>
       <form class="photos-form" data-photos-form action="/api/photos" method="post" enctype="multipart/form-data">
         <div class="hp" aria-hidden="true">
           <label for="photos-company">Company</label>
@@ -83,25 +83,31 @@
             <input id="photos-caption" name="caption" type="text" maxlength="140" placeholder="Sunset from the gulf-front deck">
           </label>
           <div class="repair-photos-block">
-            <p class="repair-photos-label">Choose photos</p>
+            <p class="repair-photos-label">Add a photo or video</p>
             <div class="photo-grid" data-photo-preview></div>
             <p class="photo-status" data-photo-status hidden>Preparing photo…</p>
             <p class="photo-error" data-photo-error hidden></p>
             <div class="photo-actions">
               <label class="photo-add" data-photo-camera>
                 <span class="photo-add-plus" aria-hidden="true">+</span>
-                <span>Take Photo</span>
-                <input class="photo-input" data-photo-camera-input type="file" accept="image/*" capture="environment">
+                <span>Take Photo or Video</span>
+                <input class="photo-input" data-photo-camera-input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" capture="environment">
               </label>
               <label class="photo-add photo-add-secondary" data-photo-gallery>
-                <span>Choose from Photo Library</span>
-                <input class="photo-input" data-photo-library-input type="file" accept="image/*" multiple>
+                <span>Add a photo or video</span>
+                <input class="photo-input" data-photo-library-input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm" multiple>
               </label>
+            </div>
+            <div class="upload-progress" data-upload-progress hidden>
+              <p class="upload-progress-label" data-upload-progress-label>Uploading…</p>
+              <div class="upload-progress-track" aria-hidden="true">
+                <div class="upload-progress-bar" data-upload-progress-bar></div>
+              </div>
             </div>
           </div>
         </div>
         <div class="actions">
-          <button class="btn btn-solid photos-submit" type="submit">Upload photos</button>
+          <button class="btn btn-solid photos-submit" type="submit">Upload</button>
         </div>
         <p class="form-status" data-form-status role="status" aria-live="polite"></p>
       </form>
@@ -113,21 +119,22 @@
     <div class="rule">
       <div>
         <p class="kicker">Guest gallery</p>
-        <h2>Photos guests have shared</h2>
+        <h2>Photos and videos guests have shared</h2>
       </div>
     </div>
-    <p class="photos-empty" data-photos-empty>No guest photos yet. Be the first to share a picture from your stay.</p>
+    <p class="photos-empty" data-photos-empty>No guest photos or videos yet. Be the first to share from your stay.</p>
     <p class="photos-load-error" data-photos-load-error hidden>The guest gallery could not be loaded. Please try again in a moment.</p>
     <div class="guest-photo-grid" data-guest-grid></div>
     <p class="photos-more-wrap">
-      <button class="btn btn-line photos-more" type="button" data-photos-more hidden>Load more photos</button>
+      <button class="btn btn-line photos-more" type="button" data-photos-more hidden>Load more</button>
     </p>
   </div>
 </section>
 
 </main>
-<dialog class="lightbox guest-lightbox" data-guest-lightbox aria-label="Guest photo">
+<dialog class="lightbox guest-lightbox" data-guest-lightbox aria-label="Guest photo or video">
   <img alt="" data-guest-lightbox-img>
+  <video data-guest-lightbox-video controls playsinline hidden></video>
   <div class="lightbox-bar">
     <button type="button" data-guest-prev>Previous</button>
     <p data-guest-lightbox-caption></p>

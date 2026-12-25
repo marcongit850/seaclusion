@@ -19,6 +19,20 @@ const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8B
 const WEBP_B64 = "UklGRhYAAABXRUJQVlA4TAoAAAAvAAAAAAfQ//73v/+BiAA=";
 const JPEG = Buffer.from(JPEG_B64, "base64");
 const PNG = Buffer.from(PNG_B64, "base64");
+const MP4 = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70,
+  0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00,
+  0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31,
+]);
+const MOV = Buffer.from([
+  0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70,
+  0x71, 0x74, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00,
+  0x71, 0x74, 0x20, 0x20,
+]);
+const WEBM = Buffer.from([
+  0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x1f, 0x42, 0x86, 0x81, 0x01,
+]);
 let fetchCalls = [];
 const realFetch = globalThis.fetch;
 
@@ -129,9 +143,28 @@ function createBucket() {
         uploaded: new Date(),
       });
     },
-    async get(key) {
+    async get(key, options = {}) {
       const item = store.get(key);
-      return item ? wrap(key, item) : null;
+      if (!item) return null;
+      if (!options.range) return wrap(key, item);
+      let offset = 0;
+      let length = item.bytes.length;
+      if (options.range.suffix != null) {
+        length = Math.min(Number(options.range.suffix) || 0, item.bytes.length);
+        offset = item.bytes.length - length;
+      } else {
+        offset = Number(options.range.offset) || 0;
+        length = options.range.length != null
+          ? Number(options.range.length)
+          : item.bytes.length - offset;
+      }
+      const sliced = {
+        ...item,
+        bytes: item.bytes.subarray(offset, offset + length),
+      };
+      const object = wrap(key, sliced);
+      object.size = item.bytes.length;
+      return object;
     },
     async head(key) {
       const item = store.get(key);
@@ -263,6 +296,8 @@ await check("uploads a JPEG, lists it newest-first, and serves the image", async
   assert.equal(first.json.photo.guestName, "The Smith Family");
   assert.equal(first.json.photo.caption, "Sunset from the deck");
   assert.equal(first.json.photo.imageUrl, `/api/photos/image/${first.json.photo.id}`);
+  assert.equal(first.json.photo.kind, "photo");
+  assert.equal(first.json.photo.contentType, "image/jpeg");
   assert.equal(first.text.includes(INBOX), false);
   assert.equal(first.text.includes(API_KEY), false);
 
@@ -294,6 +329,8 @@ await check("uploads a JPEG, lists it newest-first, and serves the image", async
   );
   assert.equal(image.status, 200);
   assert.equal(image.headers.get("content-type"), "image/jpeg");
+  assert.equal(image.headers.get("content-disposition"), "inline");
+  assert.equal(image.headers.get("accept-ranges"), "bytes");
   assert.equal(image.headers.get("x-content-type-options"), "nosniff");
   assert.equal(image.headers.get("cache-control"), "public, max-age=300, must-revalidate");
   const bytes = new Uint8Array(await image.arrayBuffer());
@@ -627,7 +664,7 @@ await check("aborts an oversized upload stream when Content-Length is missing", 
   let sent = 0;
   const stream = new ReadableStream({
     pull(controller) {
-      if (sent > 9) {
+      if (sent > 52) {
         controller.close();
         return;
       }
@@ -662,10 +699,142 @@ await check("worker handles /api/photos and keeps security headers", async () =>
   assert.equal(listed.status, 200);
   assert.equal(listed.headers.get("content-security-policy"), CONTENT_SECURITY_POLICY);
   assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob: data:/);
+  assert.match(CONTENT_SECURITY_POLICY, /media-src 'self' blob:/);
   assert.equal(listed.headers.get("permissions-policy"), "camera=(self), microphone=(), geolocation=()");
   const body = await listed.json();
   assert.equal(body.ok, true);
   assert.deepEqual(body.photos, []);
+});
+
+await check("uploads MP4, MOV, and WebM videos and lists kind plus contentType", async () => {
+  installFetch(async () => okResend());
+  const env = envWith(createBucket());
+  const mp4 = await uploadForm({
+    photo: new File([MP4], "clip.mp4", { type: "video/mp4" }),
+    guestName: "The Smith Family",
+    caption: "Sunset from the deck",
+    company: "",
+    source: "library",
+  }, { ip: "203.0.113.191", env });
+  assert.equal(mp4.response.status, 200);
+  assert.equal(mp4.json.photo.kind, "video");
+  assert.equal(mp4.json.photo.contentType, "video/mp4");
+  assert.equal(env.GUEST_PHOTOS.store.has(`photos/${mp4.json.photo.id}.mp4`), true);
+  const meta = JSON.parse(new TextDecoder().decode(env.GUEST_PHOTOS.store.get(`meta/${mp4.json.photo.id}.json`).bytes));
+  assert.equal(meta.kind, "video");
+
+  const mov = await uploadForm({
+    photo: new File([MOV], "clip.mov", { type: "video/quicktime" }),
+    company: "",
+  }, { ip: "203.0.113.192", env });
+  assert.equal(mov.response.status, 200);
+  assert.equal(mov.json.photo.contentType, "video/quicktime");
+  assert.equal(env.GUEST_PHOTOS.store.has(`photos/${mov.json.photo.id}.mov`), true);
+
+  const webm = await uploadJson({
+    type: "video/webm",
+    content: WEBM.toString("base64"),
+    company: "",
+  }, { ip: "203.0.113.193", env });
+  assert.equal(webm.response.status, 200);
+  assert.equal(webm.json.photo.kind, "video");
+  assert.equal(webm.json.photo.contentType, "video/webm");
+
+  const listed = await handlePhotos(new Request("https://seaclusion.house/api/photos"), env);
+  const listBody = await listed.json();
+  assert.equal(listBody.photos.length, 3);
+  assert.equal(listBody.photos.every((item) => item.kind === "video"), true);
+
+  const payload = JSON.parse(fetchCalls[0].init.body);
+  assert.match(payload.subject, /Guest Video/);
+  assert.match(payload.text, /Type: Video/);
+  assert.match(payload.html, /Remove this video/);
+  assert.equal(payload.attachments, undefined);
+});
+
+await check("defaults missing kind to photo for older gallery records", async () => {
+  const bucket = createBucket();
+  const id = "legacyphoto1";
+  await bucket.put(`photos/${id}.jpg`, JPEG, {
+    httpMetadata: { contentType: "image/jpeg" },
+    customMetadata: { id, contentType: "image/jpeg" },
+  });
+  await bucket.put(`meta/${id}.json`, JSON.stringify({
+    id,
+    ext: "jpg",
+    contentType: "image/jpeg",
+    guestName: "Ada Guest",
+    caption: "",
+    uploadedAt: "2026-12-01T12:00:00.000Z",
+  }));
+  await bucket.put("_index/0000000000000001-" + id, id);
+  const env = envWith(bucket);
+  const listed = await handlePhotos(new Request("https://seaclusion.house/api/photos"), env);
+  const body = await listed.json();
+  assert.equal(body.photos.length, 1);
+  assert.equal(body.photos[0].kind, "photo");
+  assert.equal(body.photos[0].contentType, "image/jpeg");
+});
+
+await check("rejects mismatched MIME types, unknown video bytes, and videos over 50 MB", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const env = envWith(createBucket());
+  const mismatch = await uploadForm({
+    photo: new File([MP4], "clip.mp4", { type: "image/jpeg" }),
+    company: "",
+  }, { ip: "203.0.113.194", env });
+  assert.equal(mismatch.response.status, 400);
+  assert.match(mismatch.json.error, /does not match/i);
+
+  const webmAsMp4 = await uploadForm({
+    photo: new File([WEBM], "clip.mp4", { type: "video/mp4" }),
+    company: "",
+  }, { ip: "203.0.113.195", env });
+  assert.equal(webmAsMp4.response.status, 400);
+
+  const huge = Buffer.alloc(50_000_001, 0);
+  MP4.copy(huge, 0);
+  const oversized = await uploadForm({
+    photo: new File([huge], "clip.mp4", { type: "video/mp4" }),
+    company: "",
+  }, { ip: "203.0.113.196", env });
+  assert.equal(oversized.response.status, 413);
+  assert.match(oversized.json.error, /too large/i);
+  assert.equal(fetchCalls.length, 0);
+});
+
+await check("serves video bytes with HTTP Range support for Safari playback", async () => {
+  installFetch(async () => okResend());
+  const env = envWith(createBucket());
+  const uploaded = await uploadForm({
+    photo: new File([MP4], "clip.mp4", { type: "video/mp4" }),
+    company: "",
+  }, { ip: "203.0.113.197", env });
+  const id = uploaded.json.photo.id;
+
+  const partial = await handlePhotos(new Request(`https://seaclusion.house/api/photos/image/${id}`, {
+    headers: { range: "bytes=4-7" },
+  }), env);
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("content-type"), "video/mp4");
+  assert.equal(partial.headers.get("content-range"), `bytes 4-7/${MP4.length}`);
+  assert.equal(partial.headers.get("accept-ranges"), "bytes");
+  assert.equal(partial.headers.get("content-length"), "4");
+  assert.equal(partial.headers.get("content-disposition"), "inline");
+  const slice = Buffer.from(await partial.arrayBuffer());
+  assert.equal(slice.toString(), "ftyp");
+
+  const suffix = await handlePhotos(new Request(`https://seaclusion.house/api/photos/image/${id}`, {
+    headers: { range: "bytes=-4" },
+  }), env);
+  assert.equal(suffix.status, 206);
+  assert.equal(suffix.headers.get("content-length"), "4");
+
+  const invalid = await handlePhotos(new Request(`https://seaclusion.house/api/photos/image/${id}`, {
+    headers: { range: "bytes=400-500" },
+  }), env);
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get("content-range"), `bytes */${MP4.length}`);
 });
 
 if (process.exitCode) {

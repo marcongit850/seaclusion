@@ -80,6 +80,7 @@ const browser = await chromium.launch({
 try {
   await check("CSP allows blob and data guest photo previews", () => {
     assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob: data:/);
+    assert.match(CONTENT_SECURITY_POLICY, /media-src 'self' blob:/);
     assert.equal(SECURITY_HEADERS["permissions-policy"], "camera=(self), microphone=(), geolocation=()");
   });
 
@@ -117,7 +118,7 @@ try {
 
     await page.goto(`${origin}/photos/`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("[data-photos-empty]:not([hidden])");
-    assert.match(await page.locator("[data-photos-empty]").textContent(), /No guest photos yet/);
+    assert.match(await page.locator("[data-photos-empty]").textContent(), /No guest photos or videos yet/);
     assert.equal(await page.locator("header .site-nav a[href='/photos/']").count(), 0);
 
     await page.fill("#photos-guest-name", "The Smith Family");
@@ -150,6 +151,102 @@ try {
     await page.waitForFunction(() => {
       const dialog = document.querySelector("[data-guest-lightbox]");
       return dialog && !dialog.open;
+    });
+    await context.close();
+  });
+
+  await check("library picker accepts a short video, previews it, and plays it in the lightbox", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    const uploaded = [];
+    const mp4 = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70,
+      0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00,
+      0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31,
+    ]);
+    await page.route("**/api/photos**", async (route) => {
+      const url = route.request().url();
+      if (route.request().method() === "GET" && url.includes("/api/photos/image/")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "video/mp4",
+          body: mp4,
+        });
+        return;
+      }
+      if (route.request().method() === "GET") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: true, photos: uploaded, nextCursor: null }),
+        });
+        return;
+      }
+      const photo = {
+        id: "guestvideo1",
+        imageUrl: "/api/photos/image/guestvideo1",
+        guestName: "The Smith Family",
+        caption: "Pool splash",
+        uploadedAt: "",
+        kind: "video",
+        contentType: "video/mp4",
+      };
+      uploaded.unshift(photo);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, photo }),
+      });
+    });
+
+    await page.goto(`${origin}/photos/`, { waitUntil: "domcontentloaded" });
+    assert.equal(
+      await page.locator("[data-photo-library-input]").getAttribute("accept"),
+      "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm",
+    );
+    await page.locator("[data-photo-library-input]").setInputFiles({
+      name: "clip.mp4",
+      mimeType: "video/mp4",
+      buffer: mp4,
+    });
+    await page.waitForSelector("[data-photo-thumb] video");
+    const preview = await page.locator("[data-photo-thumb] video").first().evaluate((video) => ({
+      src: video.currentSrc || video.src,
+      muted: video.muted,
+      playsInline: video.playsInline,
+    }));
+    assert.match(preview.src, /^(blob:|data:)/);
+    assert.equal(preview.muted, true);
+    assert.equal(await page.locator(".photo-video-badge").textContent(), "Video");
+
+    await page.click("button[type=submit]");
+    await page.waitForSelector("[data-guest-shot].is-video video");
+    assert.equal(await page.locator(".guest-video-play").count(), 1);
+    assert.equal(await page.locator(".guest-photo-when").count(), 0);
+    const gridVideo = await page.locator("[data-guest-shot] video").evaluate((video) => ({
+      preload: video.preload,
+      muted: video.muted,
+      playsInline: video.playsInline,
+      src: video.getAttribute("src"),
+    }));
+    assert.equal(gridVideo.preload, "metadata");
+    assert.equal(gridVideo.muted, true);
+    assert.equal(gridVideo.playsInline, true);
+    assert.match(gridVideo.src, /#t=0\.1$/);
+
+    await page.click("[data-guest-shot]");
+    await page.waitForSelector("[data-guest-lightbox][open] [data-guest-lightbox-video]:not([hidden])");
+    const lightboxVideo = page.locator("[data-guest-lightbox-video]");
+    assert.equal(await lightboxVideo.getAttribute("controls"), "");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector("[data-guest-lightbox]");
+      const video = document.querySelector("[data-guest-lightbox-video]");
+      return dialog && !dialog.open && video && video.paused && !video.getAttribute("src");
     });
     await context.close();
   });

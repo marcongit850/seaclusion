@@ -103,7 +103,7 @@ await check("static headers keep the existing policy and add HSTS and CSP", () =
   assert.match(CONTENT_SECURITY_POLICY, /style-src 'self' 'unsafe-inline'/);
   assert.match(CONTENT_SECURITY_POLICY, /img-src 'self' blob: data:/);
   assert.equal(CONTENT_SECURITY_POLICY.includes("unsafe-inline") && CONTENT_SECURITY_POLICY.includes("img-src") && /img-src[^;]*unsafe-inline/.test(CONTENT_SECURITY_POLICY), false);
-  assert.match(CONTENT_SECURITY_POLICY, /media-src 'self'/);
+  assert.match(CONTENT_SECURITY_POLICY, /media-src 'self' blob:/);
   assert.match(CONTENT_SECURITY_POLICY, /frame-src 'self' https:\/\/www\.openstreetmap\.org/);
   assert.match(CONTENT_SECURITY_POLICY, /connect-src 'self'/);
   assert.match(CONTENT_SECURITY_POLICY, /form-action 'self'/);
