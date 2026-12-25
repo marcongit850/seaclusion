@@ -695,6 +695,16 @@ def gallery():
     <div class="gallery-grid">{grid}</div>
   </div>
 </section>
+<section class="section guest-gallery-callout">
+  <div class="wrap">
+    <div class="guest-gallery-card">
+      <p class="kicker">Guest Photo Gallery</p>
+      <h2>See and share photos from a stay</h2>
+      <p>Guests can browse pictures from recent visits and add their own photos from the house, pool, and beach.</p>
+      <p><a class="btn btn-solid guest-gallery-btn" href="/photos/">View &amp; Share Guest Photos</a></p>
+    </div>
+  </div>
+</section>
 """
     return main
 
