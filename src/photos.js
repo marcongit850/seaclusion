@@ -1,11 +1,13 @@
-// Guest photo and short-video gallery: GET/POST /api/photos, media streaming,
-// and signed removal.
+// Guest photo and short-video gallery: GET/POST /api/photos, streamed
+// POST /api/photos/video, media streaming, and signed removal.
 //
 // Storage: R2 binding GUEST_PHOTOS, bucket seaclusion-guest-photos.
 // Photos and videos live at photos/<id>.<ext> with custom metadata. A JSON copy
 // is also stored at meta/<id>.json. Newest-first listing uses _index/<invTs>-<id>
 // so pagination can use R2 list() without scanning the whole bucket.
 // Daily upload counts live at _meta/daily-YYYY-MM-DD.json.
+// Streamed videos land first at _staging/<id> and are deleted after the
+// scrubbed copy is written, or immediately on any validation failure.
 // Existing records without kind default to "photo".
 //
 // Mail uses the same Resend secrets as /api/contact and /api/repair.
@@ -18,12 +20,18 @@ import { formatCentralTime } from "./repair.js";
 const MAX_BODY = 11_000_000;
 const MAX_PHOTO_BYTES = 5_000_000;
 const MAX_VIDEO_BYTES = 10_000_000;
+const MAX_STREAM_VIDEO_BYTES = 52_428_800;
 const MAX_NAME = 80;
 const MAX_CAPTION = 140;
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_PER_WINDOW = 5;
 const DAILY_UPLOAD_CAP = 50;
 const DAILY_VIDEO_CAP = 15;
+const DAILY_VIDEO_BYTE_CAP = 300 * 1024 * 1024;
+const STREAM_PART_BYTES = 5 * 1024 * 1024;
+const MAGIC_BYTES_MAX = 64 * 1024;
+const MAX_MOOV_BYTES = 10_000_000;
+const MAX_WEBM_META_BYTES = 1_000_000;
 const LIST_DEFAULT = 48;
 const LIST_MAX = 100;
 const DELETE_TTL_SEC = 90 * 24 * 60 * 60;
@@ -404,6 +412,431 @@ export function stripVideoMetadata(bytes, sniffed = sniffVideo(bytes)) {
   if (!sniffed) return null;
   if (sniffed.ext === "webm") return stripWebmMetadata(bytes);
   return stripIsoBmffMetadata(bytes);
+}
+
+function uploadError(status, error) {
+  const err = new Error(error);
+  err.status = status;
+  err.error = error;
+  return err;
+}
+
+function decodeUploadHeader(value) {
+  const raw = String(value || "");
+  if (!raw) return "";
+  try {
+    return singleLine(decodeURIComponent(raw.replace(/\+/g, "%20")));
+  } catch {
+    return singleLine(raw);
+  }
+}
+
+function stagingKey(id) {
+  return `_staging/${id}`;
+}
+
+function bytesEqual(left, right) {
+  if (!left || !right || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function applyBytePatches(chunk, chunkOffset, patches) {
+  const out = chunk instanceof Uint8Array ? new Uint8Array(chunk) : new Uint8Array(chunk);
+  const chunkEnd = chunkOffset + out.length;
+  for (const patch of patches) {
+    const patchEnd = patch.offset + patch.bytes.length;
+    if (patchEnd <= chunkOffset || patch.offset >= chunkEnd) continue;
+    const from = Math.max(patch.offset, chunkOffset);
+    const to = Math.min(patchEnd, chunkEnd);
+    out.set(patch.bytes.subarray(from - patch.offset, to - patch.offset), from - chunkOffset);
+  }
+  return out;
+}
+
+async function readObjectBytes(object, maxBytes) {
+  if (!object) return null;
+  let bytes = null;
+  if (typeof object.arrayBuffer === "function") {
+    bytes = new Uint8Array(await object.arrayBuffer());
+  } else if (object.body instanceof Uint8Array) {
+    bytes = object.body;
+  } else if (object.body && typeof object.body.getReader === "function") {
+    const reader = object.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        total += chunk.byteLength;
+        if (maxBytes && total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // The object stream may already be closed.
+          }
+          return null;
+        }
+        chunks.push(chunk);
+      }
+    } catch {
+      return null;
+    }
+    bytes = concatBytes(chunks);
+  }
+  if (!bytes) return null;
+  if (maxBytes && bytes.byteLength > maxBytes) return null;
+  return bytes;
+}
+
+async function readRangeBytes(bucket, key, offset, length) {
+  if (length <= 0) return new Uint8Array();
+  const object = await bucket.get(key, { range: { offset, length } });
+  return readObjectBytes(object, length);
+}
+
+async function readExactBytes(bucket, key, offset, length, fileSize) {
+  if (offset < 0 || length < 0 || offset + length > fileSize) return null;
+  const bytes = await readRangeBytes(bucket, key, offset, length);
+  if (!bytes || bytes.byteLength !== length) return null;
+  return bytes;
+}
+
+function canSniffVideo(bytes, ended) {
+  if (!bytes || !bytes.length) return ended;
+  if (hasWebmHeader(bytes)) {
+    if (webmDocType(bytes)) return true;
+    return ended || bytes.length >= MAGIC_BYTES_MAX;
+  }
+  if (bytes.length >= 8 && fourCCAt(bytes, 4) === "ftyp") {
+    const size = readUint32BE(bytes, 0);
+    if (size >= 16 && bytes.length >= size) return true;
+    return ended || bytes.length >= MAGIC_BYTES_MAX;
+  }
+  return ended || bytes.length >= 16;
+}
+
+function appendMagicBytes(current, chunk) {
+  if (current.length >= MAGIC_BYTES_MAX) return current;
+  const take = Math.min(chunk.byteLength, MAGIC_BYTES_MAX - current.length);
+  if (!take) return current;
+  const next = new Uint8Array(current.length + take);
+  next.set(current, 0);
+  next.set(chunk.subarray(0, take), current.length);
+  return next;
+}
+
+async function abortMultipart(upload) {
+  if (!upload || typeof upload.abort !== "function") return;
+  try {
+    await upload.abort();
+  } catch {
+    // Staging cleanup still deletes the object key.
+  }
+}
+
+async function streamVideoToStaging(request, bucket, key, videoBytesUsed) {
+  if (!request.body || typeof request.body.getReader !== "function") {
+    throw uploadError(400, "Please choose a photo or video to upload.");
+  }
+  const reader = request.body.getReader();
+  let total = 0;
+  let magic = new Uint8Array();
+  let sniffed = null;
+  let decided = false;
+  const smallChunks = [];
+  let smallSize = 0;
+  let multipart = null;
+  const parts = [];
+  let partNumber = 1;
+  let partBuffer = new Uint8Array(STREAM_PART_BYTES);
+  let partOffset = 0;
+
+  const fail = async (status, error) => {
+    try {
+      await reader.cancel();
+    } catch {
+      // The client may already have closed the stream.
+    }
+    await abortMultipart(multipart);
+    throw uploadError(status, error);
+  };
+
+  const uploadPartBytes = async (bytes) => {
+    const uploaded = await multipart.uploadPart(partNumber, bytes);
+    parts.push(uploaded);
+    partNumber += 1;
+  };
+
+  const pushMultipartBytes = async (chunk) => {
+    let offset = 0;
+    while (offset < chunk.byteLength) {
+      const take = Math.min(STREAM_PART_BYTES - partOffset, chunk.byteLength - offset);
+      partBuffer.set(chunk.subarray(offset, offset + take), partOffset);
+      partOffset += take;
+      offset += take;
+      if (partOffset === STREAM_PART_BYTES) {
+        await uploadPartBytes(partBuffer);
+        partBuffer = new Uint8Array(STREAM_PART_BYTES);
+        partOffset = 0;
+      }
+    }
+  };
+
+  const ingest = async (chunk) => {
+    if (!multipart) {
+      smallChunks.push(chunk);
+      smallSize += chunk.byteLength;
+      if (smallSize > STREAM_PART_BYTES) {
+        if (typeof bucket.createMultipartUpload !== "function") {
+          await fail(503, "Uploads are not available right now.");
+        }
+        multipart = await bucket.createMultipartUpload(key);
+        const buffered = concatBytes(smallChunks);
+        smallChunks.length = 0;
+        smallSize = 0;
+        await pushMultipartBytes(buffered);
+      }
+      return;
+    }
+    await pushMultipartBytes(chunk);
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      if (!chunk.byteLength) continue;
+      total += chunk.byteLength;
+      if (total > MAX_STREAM_VIDEO_BYTES) {
+        await fail(413, "That video is too large. Please try a shorter video up to 50 MB.");
+      }
+      if (videoBytesUsed + total > DAILY_VIDEO_BYTE_CAP) {
+        await fail(429, "The guest gallery cannot take more video today. Please try again tomorrow.");
+      }
+      if (!decided) {
+        magic = appendMagicBytes(magic, chunk);
+        if (canSniffVideo(magic, false)) {
+          sniffed = sniffVideo(magic);
+          if (!sniffed) {
+            await fail(415, "Please upload an MP4, MOV, or WebM video.");
+          }
+          decided = true;
+        }
+      }
+      await ingest(chunk);
+    }
+  } catch (error) {
+    if (error && error.status) throw error;
+    await abortMultipart(multipart);
+    throw uploadError(400, "Could not read that file.");
+  }
+
+  if (!total) {
+    await abortMultipart(multipart);
+    throw uploadError(400, "Please choose a photo or video to upload.");
+  }
+  if (!sniffed) sniffed = sniffVideo(magic);
+  if (!sniffed) {
+    await abortMultipart(multipart);
+    throw uploadError(415, "Please upload an MP4, MOV, or WebM video.");
+  }
+
+  try {
+    if (!multipart) {
+      await bucket.put(key, concatBytes(smallChunks));
+    } else {
+      if (partOffset) {
+        await uploadPartBytes(partBuffer.subarray(0, partOffset));
+      }
+      await multipart.complete(parts);
+    }
+  } catch (error) {
+    await abortMultipart(multipart);
+    throw uploadError(502, "Could not store that video. Please try again.");
+  }
+
+  return { size: total, sniffed };
+}
+
+async function readIsoBoxHeaderAt(bucket, key, offset, fileSize) {
+  if (offset + 8 > fileSize) return null;
+  const headerBytes = await readExactBytes(bucket, key, offset, Math.min(16, fileSize - offset), fileSize);
+  if (!headerBytes || headerBytes.length < 8) return null;
+  let size = readUint32BE(headerBytes, 0);
+  let header = 8;
+  if (size === 1) {
+    if (headerBytes.length < 16) return null;
+    const high = readUint32BE(headerBytes, 8);
+    const low = readUint32BE(headerBytes, 12);
+    if (high > 0x1fffff) return null;
+    size = high * 2 ** 32 + low;
+    header = 16;
+  } else if (size === 0) {
+    size = fileSize - offset;
+  }
+  if (size < header || offset + size > fileSize) return null;
+  return { offset, size, header, type: fourCCAt(headerBytes, 4) };
+}
+
+function localIsoBox(box) {
+  return { offset: 0, size: box.size, header: box.header, type: box.type };
+}
+
+async function collectIsoPatches(bucket, key, fileSize) {
+  const patches = [];
+  let offset = 0;
+  let sawFtyp = false;
+  while (offset + 8 <= fileSize) {
+    const box = await readIsoBoxHeaderAt(bucket, key, offset, fileSize);
+    if (!box) return null;
+    if (box.type === "ftyp") sawFtyp = true;
+    const scrubTop = ISO_SCRUB_BOXES.has(box.type);
+    if (box.type === "moov" || box.type === "uuid" || scrubTop) {
+      if (box.size > MAX_MOOV_BYTES) return null;
+      const bytes = await readExactBytes(bucket, key, box.offset, box.size, fileSize);
+      if (!bytes) return null;
+      if (box.type === "moov") {
+        const copy = new Uint8Array(bytes);
+        if (!walkIsoBoxes(copy, 0, copy.length)) return null;
+        if (!bytesEqual(copy, bytes)) patches.push({ offset: box.offset, bytes: copy });
+      } else if (box.type === "uuid") {
+        if (boxContainsMetadata(bytes, localIsoBox(box))) {
+          const copy = new Uint8Array(bytes);
+          freeIsoBox(copy, localIsoBox(box));
+          patches.push({ offset: box.offset, bytes: copy });
+        }
+      } else {
+        const copy = new Uint8Array(bytes);
+        freeIsoBox(copy, localIsoBox(box));
+        patches.push({ offset: box.offset, bytes: copy });
+      }
+    }
+    offset += box.size;
+  }
+  if (!sawFtyp || offset !== fileSize) return null;
+  return patches;
+}
+
+function unknownEbmlSize(size) {
+  if (!size || !size.length) return true;
+  const max = 2 ** (7 * size.length) - 1;
+  return size.value === max;
+}
+
+async function readWebmElementAt(bucket, key, offset, end, fileSize) {
+  const peekLen = Math.min(16, end - offset, fileSize - offset);
+  if (peekLen < 2) return null;
+  const peek = await readExactBytes(bucket, key, offset, peekLen, fileSize);
+  if (!peek) return null;
+  const id = readEbmlVint(peek, 0, true);
+  if (!id) return null;
+  const size = readEbmlVint(peek, id.length, false);
+  if (!size || unknownEbmlSize(size)) return null;
+  const dataStart = offset + id.length + size.length;
+  const dataEnd = dataStart + size.value;
+  if (dataEnd > end) return null;
+  return { id: id.value, offset, dataStart, dataEnd, totalLen: dataEnd - offset };
+}
+
+async function voidWebmRange(bucket, key, element, fileSize, patches) {
+  if (element.totalLen > MAX_WEBM_META_BYTES) return false;
+  const bytes = await readExactBytes(bucket, key, element.offset, element.totalLen, fileSize);
+  if (!bytes) return false;
+  const copy = new Uint8Array(bytes);
+  if (!voidEbmlElement(copy, 0, copy.length)) return false;
+  patches.push({ offset: element.offset, bytes: copy });
+  return true;
+}
+
+async function walkWebmRanged(bucket, key, start, end, fileSize, inInfo, patches) {
+  let offset = start;
+  while (offset < end) {
+    const element = await readWebmElementAt(bucket, key, offset, end, fileSize);
+    if (!element) return false;
+    if (element.id === 0x1254c367) {
+      if (!await voidWebmRange(bucket, key, element, fileSize, patches)) return false;
+    } else if (element.id === 0x1549a966) {
+      if (element.totalLen > MAX_MOOV_BYTES) return false;
+      if (!await walkWebmRanged(bucket, key, element.dataStart, element.dataEnd, fileSize, true, patches)) {
+        return false;
+      }
+    } else if (inInfo && (element.id === 0x7ba9 || element.id === 0x4d80 || element.id === 0x5741)) {
+      if (!await voidWebmRange(bucket, key, element, fileSize, patches)) return false;
+    } else if (element.id === 0x18538067) {
+      if (!await walkWebmRanged(bucket, key, element.dataStart, element.dataEnd, fileSize, false, patches)) {
+        return false;
+      }
+    }
+    offset = element.dataEnd;
+  }
+  return offset === end;
+}
+
+async function collectWebmPatches(bucket, key, fileSize) {
+  const headLen = Math.min(fileSize, MAGIC_BYTES_MAX);
+  const head = await readExactBytes(bucket, key, 0, headLen, fileSize);
+  if (!head || webmDocType(head) !== "webm") return null;
+  const headerSize = readEbmlVint(head, 4, false);
+  if (!headerSize) return null;
+  const start = 4 + headerSize.length + headerSize.value;
+  if (start > fileSize) return null;
+  const patches = [];
+  if (!await walkWebmRanged(bucket, key, start, fileSize, fileSize, false, patches)) return null;
+  return patches;
+}
+
+async function collectVideoPatches(bucket, key, fileSize, sniffed) {
+  if (sniffed.ext === "webm") return collectWebmPatches(bucket, key, fileSize);
+  return collectIsoPatches(bucket, key, fileSize);
+}
+
+async function copyPatchedVideo(bucket, sourceKey, destKey, fileSize, patches, sniffed, customMetadata) {
+  const options = {
+    httpMetadata: { contentType: sniffed.mime },
+    customMetadata,
+  };
+  if (fileSize <= STREAM_PART_BYTES) {
+    const bytes = await readExactBytes(bucket, sourceKey, 0, fileSize, fileSize);
+    if (!bytes) throw uploadError(502, "Could not store that video. Please try again.");
+    await bucket.put(destKey, applyBytePatches(bytes, 0, patches), options);
+    return;
+  }
+  if (typeof bucket.createMultipartUpload !== "function") {
+    throw uploadError(503, "Uploads are not available right now.");
+  }
+  const multipart = await bucket.createMultipartUpload(destKey, options);
+  const parts = [];
+  let partNumber = 1;
+  try {
+    for (let offset = 0; offset < fileSize; offset += STREAM_PART_BYTES) {
+      const length = Math.min(STREAM_PART_BYTES, fileSize - offset);
+      const chunk = await readExactBytes(bucket, sourceKey, offset, length, fileSize);
+      if (!chunk) throw uploadError(502, "Could not store that video. Please try again.");
+      const uploaded = await multipart.uploadPart(partNumber, applyBytePatches(chunk, offset, patches));
+      parts.push(uploaded);
+      partNumber += 1;
+    }
+    await multipart.complete(parts);
+  } catch (error) {
+    await abortMultipart(multipart);
+    if (error && error.status) throw error;
+    throw uploadError(502, "Could not store that video. Please try again.");
+  }
+}
+
+async function deleteStaging(bucket, key) {
+  if (!bucket || !key) return;
+  try {
+    await bucket.delete(key);
+  } catch {
+    // Best-effort cleanup of a temporary object.
+  }
 }
 
 function declaredMediaType(value) {
@@ -793,9 +1226,11 @@ async function dailyUploadStats(bucket) {
   const data = await readJsonObject(bucket, dailyKey());
   const count = data && Number(data.count);
   const videoCount = data && Number(data.videoCount);
+  const videoBytes = data && Number(data.videoBytes);
   return {
     count: Number.isFinite(count) && count > 0 ? count : 0,
     videoCount: Number.isFinite(videoCount) && videoCount > 0 ? videoCount : 0,
+    videoBytes: Number.isFinite(videoBytes) && videoBytes > 0 ? videoBytes : 0,
   };
 }
 
@@ -807,12 +1242,13 @@ async function dailyVideoCount(bucket) {
   return (await dailyUploadStats(bucket)).videoCount;
 }
 
-async function bumpDailyUploadCount(bucket, kind) {
+async function bumpDailyUploadCount(bucket, kind, size = 0) {
   const key = dailyKey();
   const stats = await dailyUploadStats(bucket);
   const next = {
     count: stats.count + 1,
     videoCount: stats.videoCount + (kind === "video" ? 1 : 0),
+    videoBytes: stats.videoBytes + (kind === "video" ? Math.max(0, Number(size) || 0) : 0),
     day: key.slice(12, 22),
   };
   await bucket.put(key, JSON.stringify(next), {
@@ -1392,6 +1828,9 @@ async function handleUpload(request, env) {
     if ((await dailyVideoCount(bucket)) >= DAILY_VIDEO_CAP) {
       return json({ ok: false, error: "The guest gallery cannot take more videos today. Please try again tomorrow." }, 429);
     }
+    if ((await dailyUploadStats(bucket)).videoBytes + parsed.bytes.length > DAILY_VIDEO_BYTE_CAP) {
+      return json({ ok: false, error: "The guest gallery cannot take more video today. Please try again tomorrow." }, 429);
+    }
     const cleaned = stripVideoMetadata(parsed.bytes, sniffedVideo);
     if (!cleaned || !sniffVideo(cleaned)) {
       return json({ ok: false, error: "Please upload an MP4, MOV, or WebM video." }, 400);
@@ -1447,8 +1886,125 @@ async function handleUpload(request, env) {
     return json({ ok: false, error: mailed.error }, mailed.status === 503 ? 503 : 502);
   }
 
-  await bumpDailyUploadCount(bucket, kind);
+  await bumpDailyUploadCount(bucket, kind, storedBytes.length);
   return json({ ok: true, photo: publicPhoto(record) }, 200);
+}
+
+async function handleVideoUpload(request, env) {
+  if (!allowedUploadOrigin(request)) {
+    return json({ ok: false, error: "Could not upload that photo." }, 403);
+  }
+  if (rateLimited(clientIp(request))) {
+    return json({ ok: false, error: "Please wait a few minutes and try again." }, 429);
+  }
+  const bucket = photosBucket(env);
+  if (!bucket) return json({ ok: false, error: "Uploads are not available right now." }, 503);
+
+  const stats = await dailyUploadStats(bucket);
+  if (stats.count >= DAILY_UPLOAD_CAP) {
+    return json({ ok: false, error: "The guest gallery cannot take more photos today. Please try again tomorrow." }, 429);
+  }
+  if (stats.videoCount >= DAILY_VIDEO_CAP) {
+    return json({ ok: false, error: "The guest gallery cannot take more videos today. Please try again tomorrow." }, 429);
+  }
+  if (stats.videoBytes >= DAILY_VIDEO_BYTE_CAP) {
+    return json({ ok: false, error: "The guest gallery cannot take more video today. Please try again tomorrow." }, 429);
+  }
+
+  const lengthHeaderRaw = request.headers.get("content-length");
+  if (lengthHeaderRaw) {
+    const lengthHeader = Number(lengthHeaderRaw);
+    if (Number.isFinite(lengthHeader) && lengthHeader > MAX_STREAM_VIDEO_BYTES) {
+      return json({ ok: false, error: "That video is too large. Please try a shorter video up to 50 MB." }, 413);
+    }
+    if (Number.isFinite(lengthHeader) && stats.videoBytes + lengthHeader > DAILY_VIDEO_BYTE_CAP) {
+      return json({ ok: false, error: "The guest gallery cannot take more video today. Please try again tomorrow." }, 429);
+    }
+  }
+
+  const guestName = decodeUploadHeader(request.headers.get("x-guest-name"));
+  const caption = decodeUploadHeader(request.headers.get("x-caption"));
+  const honeypot = decodeUploadHeader(
+    request.headers.get("x-company") || request.headers.get("x-honeypot") || request.headers.get("x-hp-field"),
+  );
+  const sourceRaw = decodeUploadHeader(request.headers.get("x-source"));
+  if (honeypot) return json({ ok: false, error: "Could not upload that photo." }, 400);
+  if (guestName.length > MAX_NAME) {
+    return json({ ok: false, error: "That name is too long." }, 400);
+  }
+  if (caption.length > MAX_CAPTION) {
+    return json({ ok: false, error: "That caption is too long." }, 400);
+  }
+
+  const id = crypto.randomUUID();
+  const key = stagingKey(id);
+  let stored = false;
+  let record = null;
+  try {
+    const streamed = await streamVideoToStaging(request, bucket, key, stats.videoBytes);
+    const headBytes = await readExactBytes(bucket, key, 0, Math.min(streamed.size, MAGIC_BYTES_MAX), streamed.size);
+    const sniffed = sniffVideo(headBytes || new Uint8Array());
+    if (!sniffed || sniffed.mime !== streamed.sniffed.mime) {
+      return json({ ok: false, error: "Please upload an MP4, MOV, or WebM video." }, 415);
+    }
+
+    const patches = await collectVideoPatches(bucket, key, streamed.size, sniffed);
+    if (!patches) {
+      return json({ ok: false, error: "Please upload an MP4, MOV, or WebM video." }, 400);
+    }
+
+    const uploadedAt = new Date().toISOString();
+    const source = sourceRaw === "camera" || sourceRaw === "library" ? sourceRaw : "";
+    record = {
+      id,
+      ext: sniffed.ext,
+      kind: "video",
+      contentType: sniffed.mime,
+      guestName,
+      caption,
+      uploadedAt,
+      size: streamed.size,
+      source,
+      indexKey: indexKey(uploadedAt, id),
+    };
+    const customMetadata = {
+      id,
+      kind: "video",
+      guestName: record.guestName,
+      caption: record.caption,
+      uploadedAt,
+      contentType: record.contentType,
+      size: String(record.size),
+    };
+    if (source) customMetadata.source = source;
+
+    await copyPatchedVideo(bucket, key, photoKey(id, sniffed.ext), streamed.size, patches, sniffed, customMetadata);
+    stored = true;
+    await bucket.put(metaKey(id), JSON.stringify(record), {
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { id, uploadedAt },
+    });
+    await bucket.put(record.indexKey, id, {
+      customMetadata: { id, uploadedAt },
+    });
+
+    const mailed = await sendPhotoEmailWithRetry(env, record, null);
+    if (!mailed.ok) {
+      await deleteStoredPhoto(bucket, record);
+      stored = false;
+      return json({ ok: false, error: mailed.error }, mailed.status === 503 ? 503 : 502);
+    }
+
+    await bumpDailyUploadCount(bucket, "video", streamed.size);
+    return json({ ok: true, photo: publicPhoto(record) }, 200);
+  } catch (error) {
+    if (stored && record) await deleteStoredPhoto(bucket, record);
+    const status = error && error.status ? error.status : 400;
+    const message = error && error.error ? error.error : "Could not upload that video. Please try again.";
+    return json({ ok: false, error: message }, status);
+  } finally {
+    await deleteStaging(bucket, key);
+  }
 }
 
 function confirmRemovePage(record, id, exp, sig) {
@@ -1562,6 +2118,11 @@ export async function handlePhotos(request, env = {}) {
     if (request.method === "GET") return handleList(request, env);
     if (request.method === "POST") return handleUpload(request, env);
     return json({ ok: false, error: "Use the photo gallery to upload a photo." }, 405);
+  }
+
+  if (pathname === "/api/photos/video") {
+    if (request.method === "POST") return handleVideoUpload(request, env);
+    return json({ ok: false, error: "Use the photo gallery to upload a video." }, 405);
   }
 
   const imageMatch = pathname.match(/^\/api\/photos\/image\/([^/]+)$/);

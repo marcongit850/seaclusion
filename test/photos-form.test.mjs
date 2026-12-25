@@ -168,6 +168,7 @@ try {
       0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x00, 0x00,
       0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31,
     ]);
+    let videoUploadUrl = "";
     await page.route("**/api/photos**", async (route) => {
       const url = route.request().url();
       if (route.request().method() === "GET" && url.includes("/api/photos/image/")) {
@@ -186,6 +187,7 @@ try {
         });
         return;
       }
+      videoUploadUrl = url;
       const photo = {
         id: "guestvideo1",
         imageUrl: "/api/photos/image/guestvideo1",
@@ -204,6 +206,10 @@ try {
     });
 
     await page.goto(`${origin}/photos/`, { waitUntil: "domcontentloaded" });
+    assert.match(await page.locator(".field-help").textContent(), /Videos up to 50 MB/);
+    assert.match(await page.locator(".field-help").textContent(), /Metadata is stripped automatically before posting/);
+    assert.equal((await page.locator(".field-help").textContent()).includes("Videos upload as you chose them"), false);
+    assert.equal(await page.locator("button[type=submit]").count(), 1);
     assert.equal(
       await page.locator("[data-photo-library-input]").getAttribute("accept"),
       "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm",
@@ -225,6 +231,7 @@ try {
 
     await page.click("button[type=submit]");
     await page.waitForSelector("[data-guest-shot].is-video video");
+    assert.match(videoUploadUrl, /\/api\/photos\/video$/);
     assert.equal(await page.locator(".guest-video-play").count(), 1);
     assert.equal(await page.locator(".guest-photo-when").count(), 0);
     const gridVideo = await page.locator("[data-guest-shot] video").evaluate((video) => ({
