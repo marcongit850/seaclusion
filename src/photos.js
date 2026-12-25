@@ -820,12 +820,12 @@ async function sendPhotoEmail(env, record, bytes) {
   const to = typeof env.CONTACT_EMAIL === "string" ? env.CONTACT_EMAIL.trim() : "";
   const apiKey = resendApiKey(env);
   if (!to || !EMAIL_RE.test(to) || !apiKey) {
-    return { ok: false, status: 503, error: "Photo uploads are not available right now." };
+    return { ok: false, status: 503, error: "Uploads are not available right now." };
   }
   const exp = photoDeleteExpiry();
   const sig = await signPhotoDelete(env, record.id, exp);
   if (!sig) {
-    return { ok: false, status: 503, error: "Photo uploads are not available right now." };
+    return { ok: false, status: 503, error: "Uploads are not available right now." };
   }
   const kind = mediaKind(record);
   const noun = kind === "video" ? "Video" : "Photo";
@@ -1021,7 +1021,7 @@ async function handleUpload(request, env) {
     return json({ ok: false, error: "Please wait a few minutes and try again." }, 429);
   }
   const bucket = photosBucket(env);
-  if (!bucket) return json({ ok: false, error: "Photo uploads are not available right now." }, 503);
+  if (!bucket) return json({ ok: false, error: "Uploads are not available right now." }, 503);
 
   if ((await dailyUploadCount(bucket)) >= DAILY_UPLOAD_CAP) {
     return json({ ok: false, error: "The guest gallery cannot take more photos today. Please try again tomorrow." }, 429);
