@@ -3,7 +3,7 @@
   // Workers Builds project can keep deploying this repository.
   // An assets-only Worker has no script, so Cloudflare refuses variables
   // ("Variables cannot be added to a Worker that only has static assets").
-  // "main" is what makes CONTACT_EMAIL, RESEND_API_KEY, and SUBSCRIBE_FROM possible.
+  // "main" is what makes CONTACT_EMAIL, RESEND_API_KEY, SUBSCRIBE_FROM, and PHOTOS_ADMIN_SECRET possible.
   // Do not put those values here.
   "name": "seaclusion",
   "main": "src/worker.js",
@@ -14,7 +14,13 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page",
     // Run first so www can 301 to the apex host. Pages are still static
-    // assets; /api/contact and /api/repair are handled by the Worker.
+    // assets; /api/contact, /api/repair, and /api/photos are handled by the Worker.
     "run_worker_first": true
-  }
+  },
+  "r2_buckets": [
+    {
+      "binding": "GUEST_PHOTOS",
+      "bucket_name": "seaclusion-guest-photos"
+    }
+  ]
 }

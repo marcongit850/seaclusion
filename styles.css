@@ -1298,6 +1298,129 @@ textarea { min-height: 9rem; resize: vertical; }
   .photo-actions { grid-template-columns: 1fr; }
 }
 
+.photos-hero { padding-bottom: 0.2rem; }
+
+.photos-section { padding-top: 1.6rem; }
+
+.photos-wrap { width: min(40rem, calc(100% - 2.4rem)); }
+
+.photos-card { padding: 1.5rem 1.25rem 1.4rem; }
+
+.photos-card h2 { margin-bottom: 0.45rem; }
+
+.photos-fields { margin-top: 1.1rem; }
+
+.photos-submit {
+  width: 100%;
+  min-height: 3.5rem;
+  font-size: 1.05rem;
+  letter-spacing: 0.08em;
+}
+
+.photos-gallery-section { padding-top: 1.2rem; }
+
+.photos-empty,
+.photos-load-error {
+  margin: 0 0 1.2rem;
+  font-size: 1.12rem;
+  color: var(--muted);
+}
+
+.photos-load-error { color: var(--danger); font-weight: 700; }
+
+.photos-empty[hidden],
+.photos-load-error[hidden] { display: none; }
+
+.guest-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.guest-photo-card {
+  margin: 0;
+  background: var(--white);
+  border: 1px solid var(--line);
+}
+
+.guest-photo-shot {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: #d5e4e2;
+  cursor: pointer;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+}
+
+.guest-photo-shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.guest-photo-meta {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.85rem 0.9rem 1rem;
+  font-size: 1.02rem;
+  line-height: 1.4;
+}
+
+.guest-photo-meta strong { font-size: 1.08rem; }
+
+.guest-photo-when { color: var(--muted); font-size: 0.95rem; }
+
+.guest-lightbox {
+  width: min(100vw, 100%);
+  max-width: none;
+  height: 100vh;
+  max-height: none;
+  margin: 0;
+  padding: 1rem;
+  background: var(--gulf-deep);
+}
+
+.guest-lightbox img {
+  width: 100%;
+  max-height: calc(100vh - 7rem);
+  object-fit: contain;
+}
+
+.guest-lightbox .lightbox-bar button {
+  min-height: 2.8rem;
+  padding: 0.5rem 0.9rem;
+  font-size: 1rem;
+}
+
+.photos-admin {
+  width: min(40rem, calc(100% - 2.4rem));
+  margin: 2.4rem auto;
+}
+
+.photos-admin img {
+  width: 100%;
+  height: auto;
+  margin: 1rem 0;
+  background: #d5e4e2;
+}
+
+.photos-admin .btn { min-height: 3.2rem; font-size: 1rem; }
+
+@media (max-width: 980px) {
+  .guest-photo-grid { grid-template-columns: 1fr 1fr; }
+}
+
+@media (max-width: 680px) {
+  .guest-photo-grid { grid-template-columns: 1fr; }
+  .photos-card { padding: 1.35rem 1.1rem 1.25rem; }
+}
+
+@media (min-width: 681px) {
+  .photos-card { padding: 1.8rem 1.7rem 1.6rem; }
+}
+
 @media (max-width: 560px) {
   .header-inner {
     display: grid;

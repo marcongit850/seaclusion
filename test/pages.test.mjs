@@ -392,12 +392,47 @@ for (const page of pages) {
   const footer = html.slice(html.indexOf("<footer"));
   assert.equal(header.includes('href="/repair'), false, page.file);
   assert.equal(footer.includes('href="/repair'), false, page.file);
+  assert.equal(header.includes('href="/photos'), false, page.file);
 }
 
+const photos = read("photos/index.html");
+assert.match(photos, /<meta name="robots" content="index,follow">/);
+assert.match(photos, /<h1>Guest photos from Seaclusion<\/h1>/);
+assert.match(photos, /action="\/api\/photos"/);
+assert.match(photos, /Take Photo/);
+assert.match(photos, /Choose from Photo Library/);
+assert.match(photos, /src="\/photos\.js"/);
+assert.match(photos, /data-guest-lightbox/);
+assert.match(photos, /No guest photos yet/);
+assert.match(photos, /name="guestName"/);
+assert.match(photos, /name="caption"/);
+assert.match(photos, /maxlength="140"/);
+const photosCamera = (photos.match(/<input[^>]*data-photo-camera-input[^>]*>/) || [])[0] || "";
+const photosLibrary = (photos.match(/<input[^>]*data-photo-library-input[^>]*>/) || [])[0] || "";
+assert.match(photosCamera, /accept="image\/\*"/);
+assert.match(photosCamera, /capture="environment"/);
+assert.equal(/\bmultiple\b/.test(photosCamera), false);
+assert.match(photosLibrary, /accept="image\/\*"/);
+assert.match(photosLibrary, /\bmultiple\b/);
+assert.equal(photosLibrary.includes("capture="), false);
+assertGoogleTag(photos, "photos/index.html");
+assert.equal(photos.includes("noindex"), false);
+const photosHeader = photos.slice(photos.indexOf("<header"), photos.indexOf("</header>"));
+assert.equal(photosHeader.includes('href="/photos'), false);
+assert.equal(photosHeader.includes('href="/repair'), false);
+const photosJs = read("photos.js");
+assert.match(photosJs, /MAX_EDGE = 2000/);
+assert.match(photosJs, /JPEG_QUALITY = 0.85/);
+assert.match(photosJs, /\/api\/photos/);
+assert.match(photosJs, /createObjectURL/);
+assert.equal(photos.includes("—"), false);
+assert.equal(photos.includes("–"), false);
+
 const sitemap = read("sitemap.xml");
-assert.equal((sitemap.match(/<loc>/g) || []).length, pages.length);
+assert.equal((sitemap.match(/<loc>/g) || []).length, pages.length + 1);
 assert.equal(sitemap.includes("404"), false);
 assert.equal(sitemap.includes("/repair"), false);
+assert.match(sitemap, /<loc>https:\/\/seaclusion\.house\/photos\/<\/loc>/);
 for (const page of pages) {
   assert.match(sitemap, new RegExp(`<loc>https://seaclusion\\.house${page.path.replaceAll("/", "\\/")}</loc>`));
 }

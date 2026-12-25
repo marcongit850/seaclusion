@@ -1,10 +1,10 @@
 # Seaclusion: architecture
 
-Last checked against the code and Cloudflare on Dec 21, 2026.
+Last checked against the code and Cloudflare on Dec 25, 2026.
 
 ## What it does
 
-Marketing site for Seaclusion Beach Home, a gulf front vacation rental in Miramar Beach, FL: house, amenities, floor plans, gallery, location, guides, an inquiry form, and an unlisted guest repair form at `/repair`.
+Marketing site for Seaclusion Beach Home, a gulf front vacation rental in Miramar Beach, FL: house, amenities, floor plans, gallery, location, guides, an inquiry form, a public guest photo gallery at `/photos`, and an unlisted guest repair form at `/repair`.
 
 ## Domains and Worker
 
@@ -15,14 +15,24 @@ Marketing site for Seaclusion Beach Home, a gulf front vacation rental in Mirama
 ## Data and images
 
 - Pages, photos, and the tour video are static files in this repo. `scripts/build_pages.py` (with `site.config.json`) generates the guide pages.
-- Bindings: `ASSETS` (static assets, directory `.`). No D1, R2, or KV.
-- External services: Resend (inquiry mail and guest repair mail), Google Analytics 4 tag on pages, an OpenStreetMap map embed.
+- Bindings: `ASSETS` (static assets, directory `.`), `GUEST_PHOTOS` (R2 bucket `seaclusion-guest-photos`). No D1 or KV.
+- Guest photos: stored in R2 at `photos/<id>.<ext>` with custom metadata, plus a JSON record at `meta/<id>.json`. Listing does not use D1.
+- External services: Resend (inquiry mail, guest repair mail, and guest photo notices), Google Analytics 4 tag on pages, an OpenStreetMap map embed.
+- Public guest gallery: `/photos` (`/photos/`) is indexable and listed in `sitemap.xml`. It is not in the public header nav. Guests can take a photo or choose from the photo library, then browse uploads newest-first.
 - Unlisted guest page: `/repair` (`/repair/`) is `noindex, nofollow`, left out of `sitemap.xml` and the public nav/footer. Guests reach it by link or QR code. `POST /api/repair` emails `CONTACT_EMAIL` with optional photo attachments.
+
+## Photo gallery API
+
+- `GET /api/photos`: lists guest photos newest-first (`id`, `imageUrl`, `guestName`, `caption`, `uploadedAt`).
+- `GET /api/photos/image/<id>`: streams the R2 object with the stored `Content-Type`, `X-Content-Type-Options: nosniff`, and long-lived `Cache-Control`. `<id>` must be alphanumeric, dash, or underscore.
+- `POST /api/photos`: accepts multipart or JSON uploads, checks JPEG/PNG/WebP magic bytes, a 10 MB size limit, a honeypot field, and basic rate limiting, then stores the photo and emails `CONTACT_EMAIL`.
+- `GET /api/photos/remove?id=<id>&sig=<hmac>`: validates the signed link and shows a confirmation page. It does not delete.
+- `POST /api/photos/remove`: deletes the R2 objects after the same HMAC check. Signatures use HMAC-SHA256 and constant-time comparison.
 
 ## Secrets and env vars (names only)
 
 - Secrets set: `RESEND_API_KEY`, `CONTACT_EMAIL`
-- Optional, read by the code but not set today: `SUBSCRIBE_FROM` (preferred verified From address), `FROM` (used only when `SUBSCRIBE_FROM` is unset).
+- Optional, read by the code but not set today: `SUBSCRIBE_FROM` (preferred verified From address), `FROM` (used only when `SUBSCRIBE_FROM` is unset), `PHOTOS_ADMIN_SECRET` (HMAC key for guest-photo delete links). If `PHOTOS_ADMIN_SECRET` is unset, the Worker derives the HMAC key from `RESEND_API_KEY` with domain separation `seaclusion-photos-delete-v1`.
 
 ## Cron and scheduled jobs
 
@@ -36,7 +46,7 @@ None. The Worker has only a fetch handler and no cron trigger.
 ## Known gotchas
 
 - The build command is empty, so `scripts/build_pages.py` does NOT run on deploy. Run `npm run build` and commit the generated pages.
-- `run_worker_first` is `true` so the www to apex redirect and the hardened security headers (CSP in `src/security.js`) apply to every page. Adding a new third party script or frame means updating that CSP. Local repair photo previews use `blob:` and `data:` image URLs, which `img-src` allows.
+- `run_worker_first` is `true` so the www to apex redirect and the hardened security headers (CSP in `src/security.js`) apply to every page. Adding a new third party script or frame means updating that CSP. Local repair and guest-photo previews use `blob:` and `data:` image URLs, which `img-src` allows. `/photos` uses the camera on this origin (`camera=(self)`). The `/api/photos/remove` confirmation page is plain HTML with a POST form and no inline script.
 - Neither `SUBSCRIBE_FROM` nor `FROM` is set, so inquiries go from Resend's onboarding sender (`Seaclusion <onboarding@resend.dev>`), which only delivers to the Resend account email.
 
 TODO: decide on a verified Resend From address and set `SUBSCRIBE_FROM`.
