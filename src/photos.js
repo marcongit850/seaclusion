@@ -202,7 +202,29 @@ export function stripJpegMetadata(bytes) {
       if (offset + 1 >= bytes.length) return null;
       const length = (bytes[offset] << 8) | bytes[offset + 1];
       if (length < 2 || offset + length > bytes.length) return null;
-      parts.push(bytes.subarray(markerStart, bytes.length));
+      let scan = offset + length;
+      let end = bytes.length;
+      while (scan < bytes.length - 1) {
+        if (bytes[scan] !== 0xff) {
+          scan += 1;
+          continue;
+        }
+        const next = bytes[scan + 1];
+        if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+          scan += 2;
+          continue;
+        }
+        if (next === 0xff) {
+          scan += 1;
+          continue;
+        }
+        if (next === 0xd9) {
+          end = scan + 2;
+          break;
+        }
+        scan += 1;
+      }
+      parts.push(bytes.subarray(markerStart, end));
       return concatBytes(parts);
     }
     if (!jpegMarkerHasLength(marker)) {
@@ -524,17 +546,64 @@ async function deleteStoredPhoto(bucket, record) {
   if (record.indexKey) await bucket.delete(record.indexKey);
 }
 
+async function readStreamLimited(request, maxBytes) {
+  if (!request.body || typeof request.body.getReader !== "function") {
+    try {
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.byteLength > maxBytes) return { error: "That photo is too large.", status: 413 };
+      return { bytes };
+    } catch {
+      return { error: "Could not read that photo.", status: 400 };
+    }
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // The client may already have closed the stream.
+        }
+        return { error: "That photo is too large.", status: 413 };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return { error: "Could not read that photo.", status: 400 };
+  }
+  return { bytes: concatBytes(chunks) };
+}
+
 async function parseUpload(request) {
   const type = (request.headers.get("content-type") || "").toLowerCase();
-  const lengthHeader = Number(request.headers.get("content-length") || 0);
-  if (lengthHeader > MAX_BODY) {
+  const lengthHeaderRaw = request.headers.get("content-length");
+  const lengthHeader = Number(lengthHeaderRaw || 0);
+  if (lengthHeaderRaw && lengthHeader > MAX_BODY) {
     return { error: "That photo is too large.", status: 413 };
+  }
+
+  let source = request;
+  if (!lengthHeaderRaw) {
+    const limited = await readStreamLimited(request, MAX_BODY);
+    if (limited.error) return limited;
+    source = new Request(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: limited.bytes,
+    });
   }
 
   if (type.includes("multipart/form-data")) {
     let form;
     try {
-      form = await request.formData();
+      form = await source.formData();
     } catch {
       return { error: "Could not read that photo.", status: 400 };
     }
@@ -557,7 +626,7 @@ async function parseUpload(request) {
   if (type.includes("application/json")) {
     let raw = "";
     try {
-      raw = await request.text();
+      raw = await source.text();
     } catch {
       return { error: "Could not read that photo.", status: 400 };
     }

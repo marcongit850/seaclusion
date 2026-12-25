@@ -610,6 +610,51 @@ await check("strips EXIF and text metadata from JPEG, PNG, and WebP", async () =
   assert.equal(Buffer.from(stored.bytes).includes(Buffer.from("GPSLatitude-fake-gps-bytes")), false);
 });
 
+await check("drops trailing bytes after the JPEG EOI marker", async () => {
+  const trailer = Buffer.from("TRAILING-BYTES-AFTER-EOI");
+  const jpeg = Buffer.concat([JPEG, Buffer.from([0xff, 0xd9]), trailer]);
+  const clean = Buffer.from(stripImageMetadata(jpeg));
+  assert.equal(clean.includes(trailer), false);
+  assert.equal(clean[clean.length - 2], 0xff);
+  assert.equal(clean[clean.length - 1], 0xd9);
+  assert.equal(clean.length, JPEG.length + 2);
+});
+
+await check("aborts an oversized upload stream when Content-Length is missing", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const env = envWith(createBucket());
+  const chunk = new Uint8Array(1024 * 1024);
+  let sent = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (sent > 9) {
+        controller.close();
+        return;
+      }
+      sent += 1;
+      controller.enqueue(chunk);
+    },
+  });
+  const request = new Request("https://seaclusion.house/api/photos", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      origin: ORIGIN,
+      "cf-connecting-ip": "203.0.113.190",
+    },
+    body: stream,
+    duplex: "half",
+  });
+  assert.equal(request.headers.get("content-length"), null);
+  const response = await handlePhotos(request, env);
+  const body = await response.json();
+  assert.equal(response.status, 413);
+  assert.match(body.error, /too large/i);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("photos/")), false);
+});
+
 await check("worker handles /api/photos and keeps security headers", async () => {
   installFetch(async () => okResend());
   const env = envWith(createBucket());
