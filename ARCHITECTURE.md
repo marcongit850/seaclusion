@@ -18,7 +18,7 @@ Marketing site for Seaclusion Beach Home, a gulf front vacation rental in Mirama
 - Bindings: `ASSETS` (static assets, directory `.`), `GUEST_PHOTOS` (R2 bucket `seaclusion-guest-photos`). No D1 or KV.
 - Guest photos: stored in R2 at `photos/<id>.<ext>` with custom metadata, plus a JSON record at `meta/<id>.json`. Newest-first listing uses `_index/<invTs>-<id>`. Daily upload counts live at `_meta/daily-YYYY-MM-DD.json`. Listing does not use D1. Preview deploys use `preview_bucket_name` `seaclusion-guest-photos-preview` so they never write to the live gallery bucket.
 - External services: Resend (inquiry mail, guest repair mail, and guest photo notices), Google Analytics 4 tag on pages, an OpenStreetMap map embed.
-- Public guest gallery: `/photos` (`/photos/`) is indexable and listed in `sitemap.xml`. It is not in the public header nav. Guests can take a photo or choose from the photo library, then browse uploads newest-first.
+- Public guest gallery: `/photos` (`/photos/`) is indexable and listed in `sitemap.xml`. It is not in the public header nav. The `/gallery/` page links to it with a Guest Photo Gallery callout. Guests can take a photo or choose from the photo library, then browse uploads newest-first.
 - Unlisted guest page: `/repair` (`/repair/`) is `noindex, nofollow`, left out of `sitemap.xml` and the public nav/footer. Guests reach it by link or QR code. `POST /api/repair` emails `CONTACT_EMAIL` with optional photo attachments.
 
 ## Photo gallery API

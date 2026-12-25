@@ -217,6 +217,10 @@ const locationMain = location.slice(location.indexOf("<main"), location.indexOf(
 assert.equal((locationMain.match(/<img\b/g) || []).length, 0);
 assert.match(locationMain, /330 Tango Mar Drive/);
 assert.match(gallery, /src="\/images\/tour\.mp4"/);
+assert.match(gallery, /href="\/photos\/"/);
+assert.match(gallery, /View &amp; Share Guest Photos/);
+const galleryHeader = gallery.slice(gallery.indexOf("<header"), gallery.indexOf("</header>"));
+assert.equal(galleryHeader.includes('href="/photos'), false);
 assert.match(home, /src="\/images\/tour\.mp4"/);
 assert.match(home, /class="video-tour" aria-label="Video tour"/);
 assert.match(home, /poster="\/images\/seaclusion-home-tour-poster\.jpg"/);

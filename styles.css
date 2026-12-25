@@ -1298,6 +1298,28 @@ textarea { min-height: 9rem; resize: vertical; }
   .photo-actions { grid-template-columns: 1fr; }
 }
 
+.guest-gallery-callout { padding-top: 0.4rem; }
+
+.guest-gallery-card {
+  background: var(--white);
+  border: 1px solid var(--line);
+  padding: 1.6rem 1.4rem 1.5rem;
+}
+
+.guest-gallery-card h2 {
+  margin: 0.35rem 0 0.55rem;
+  font-size: clamp(1.55rem, 3vw, 2rem);
+}
+
+.guest-gallery-card p { margin: 0 0 1rem; font-size: 1.12rem; }
+
+.guest-gallery-btn {
+  min-height: 3.4rem;
+  padding: 0.85rem 1.35rem;
+  font-size: 1.02rem;
+  letter-spacing: 0.06em;
+}
+
 .photos-hero { padding-bottom: 0.2rem; }
 
 .photos-section { padding-top: 1.6rem; }
