@@ -6,7 +6,7 @@
   var MAX_EDGE = 2000;
   var JPEG_QUALITY = 0.85;
   var MAX_PHOTO_BYTES = 5000000;
-  var MAX_VIDEO_BYTES = 10000000;
+  var MAX_VIDEO_BYTES = 52428800;
   var PHOTO_TYPES = {
     "image/jpeg": true,
     "image/jpg": true,
@@ -307,7 +307,7 @@
       renderPreview();
       setPhotoStatus("");
       var message = error && error.message === "video-size"
-        ? "That video is too large. Please choose a short video up to 10 MB."
+        ? "That video is too large. Please choose a short video up to 50 MB."
         : "Could not use that file. Please try another photo or a short MP4, MOV, or WebM video.";
       setPhotoError(message);
       setStatus(message, true);
@@ -469,16 +469,17 @@
   }
 
   function uploadOne(item, guestName, caption, company, onProgress) {
-    var data = new FormData();
-    data.append("photo", item.blob, item.filename || (item.kind === "video" ? "guest-video.mp4" : "guest-photo.jpg"));
-    data.append("guestName", guestName);
-    data.append("caption", caption);
-    data.append("company", company);
-    data.append("source", item.source || "");
     return new Promise(function (resolve) {
       var xhr = new XMLHttpRequest();
-      xhr.open("POST", "/api/photos");
+      xhr.open("POST", item.kind === "video" ? "/api/photos/video" : "/api/photos");
       xhr.setRequestHeader("accept", "application/json");
+      if (item.kind === "video") {
+        xhr.setRequestHeader("content-type", item.contentType || "application/octet-stream");
+        xhr.setRequestHeader("x-guest-name", encodeURIComponent(guestName || ""));
+        xhr.setRequestHeader("x-caption", encodeURIComponent(caption || ""));
+        xhr.setRequestHeader("x-company", encodeURIComponent(company || ""));
+        xhr.setRequestHeader("x-source", encodeURIComponent(item.source || ""));
+      }
       xhr.upload.onprogress = function (event) {
         if (!onProgress) return;
         if (event.lengthComputable && event.total) onProgress(event.loaded / event.total);
@@ -496,6 +497,16 @@
       xhr.onerror = function () {
         resolve({ ok: false, body: {} });
       };
+      if (item.kind === "video") {
+        xhr.send(item.blob);
+        return;
+      }
+      var data = new FormData();
+      data.append("photo", item.blob, item.filename || "guest-photo.jpg");
+      data.append("guestName", guestName);
+      data.append("caption", caption);
+      data.append("company", company);
+      data.append("source", item.source || "");
       xhr.send(data);
     });
   }
@@ -556,7 +567,7 @@
         setUploadProgress(true, label, 0);
         return uploadOne(item, guestName, caption, company, function (ratio) {
           var pct = Math.round(ratio * 100);
-          var progressLabelText = label.replace("…", "") + " " + pct + "%";
+          var progressLabelText = label.replace(/…$/, "") + "... " + pct + "%";
           setStatus(progressLabelText, false);
           setUploadProgress(true, progressLabelText, ratio);
         }).then(function (result) {
