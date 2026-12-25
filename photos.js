@@ -5,9 +5,10 @@
 
   var MAX_EDGE = 2000;
   var JPEG_QUALITY = 0.85;
-  var MAX_PHOTO_BYTES = 10000000;
+  var MAX_PHOTO_BYTES = 5000000;
   var pending = [];
   var gallery = [];
+  var nextCursor = "";
   var lightboxIndex = 0;
   var status = form.querySelector("[data-form-status]");
   var submit = form.querySelector("button[type=submit]");
@@ -19,6 +20,7 @@
   var grid = document.querySelector("[data-guest-grid]");
   var empty = document.querySelector("[data-photos-empty]");
   var loadError = document.querySelector("[data-photos-load-error]");
+  var moreButton = document.querySelector("[data-photos-more]");
   var dialog = document.querySelector("[data-guest-lightbox]");
   var frame = dialog ? dialog.querySelector("[data-guest-lightbox-img]") : null;
   var captionNode = dialog ? dialog.querySelector("[data-guest-lightbox-caption]") : null;
@@ -218,6 +220,7 @@
     if (!grid) return;
     grid.textContent = "";
     if (empty) empty.hidden = gallery.length > 0;
+    if (moreButton) moreButton.hidden = !nextCursor;
     gallery.forEach(function (photo, index) {
       var card = document.createElement("figure");
       card.className = "guest-photo-card";
@@ -268,9 +271,19 @@
     if (!dialog.open && typeof dialog.showModal === "function") dialog.showModal();
   }
 
-  function loadGallery() {
+  function galleryUrl(fresh, cursor) {
+    var params = [];
+    if (fresh) params.push("fresh=1");
+    if (cursor) params.push("cursor=" + encodeURIComponent(cursor));
+    return "/api/photos" + (params.length ? "?" + params.join("&") : "");
+  }
+
+  function loadGallery(options) {
+    var append = Boolean(options && options.append);
+    var fresh = Boolean(options && options.fresh);
     if (loadError) loadError.hidden = true;
-    return fetch("/api/photos", { headers: { accept: "application/json" } })
+    if (moreButton) moreButton.disabled = true;
+    return fetch(galleryUrl(fresh, append ? nextCursor : ""), { headers: { accept: "application/json" } })
       .then(function (response) {
         return response.json().then(function (body) {
           return { ok: response.ok, body: body };
@@ -280,12 +293,26 @@
         if (!result.ok || !result.body || !Array.isArray(result.body.photos)) {
           throw new Error("load");
         }
-        gallery = result.body.photos;
+        if (append) {
+          var seen = {};
+          gallery.forEach(function (photo) { seen[photo.id] = true; });
+          result.body.photos.forEach(function (photo) {
+            if (!seen[photo.id]) gallery.push(photo);
+          });
+        } else {
+          gallery = result.body.photos;
+        }
+        nextCursor = result.body.nextCursor || "";
         renderGallery();
       })
       .catch(function () {
-        if (empty) empty.hidden = true;
-        if (loadError) loadError.hidden = false;
+        if (!append) {
+          if (empty) empty.hidden = true;
+          if (loadError) loadError.hidden = false;
+        }
+      })
+      .then(function () {
+        if (moreButton) moreButton.disabled = false;
       });
   }
 
@@ -311,6 +338,11 @@
 
   bindInput(cameraInput, "camera");
   bindInput(libraryInput, "library");
+  if (moreButton) {
+    moreButton.addEventListener("click", function () {
+      loadGallery({ append: true });
+    });
+  }
 
   if (dialog) {
     var prev = dialog.querySelector("[data-guest-prev]");
@@ -357,6 +389,7 @@
             return photo.id !== result.body.photo.id;
           }));
           renderGallery();
+          loadGallery({ fresh: true });
         });
       });
     }, Promise.resolve()).then(function () {

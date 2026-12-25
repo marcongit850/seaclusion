@@ -20,7 +20,8 @@
   "r2_buckets": [
     {
       "binding": "GUEST_PHOTOS",
-      "bucket_name": "seaclusion-guest-photos"
+      "bucket_name": "seaclusion-guest-photos",
+      "preview_bucket_name": "seaclusion-guest-photos"
     }
   ]
 }

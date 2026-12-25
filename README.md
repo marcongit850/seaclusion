@@ -71,7 +71,7 @@ Those addresses are not Worker secrets. The form does not mail them unless `CONT
 
 ## Guest photo gallery
 
-`/photos/` is a public page where guests can take a photo or choose pictures from their library. The browser resizes each photo, then `POST /api/photos` stores it in the `GUEST_PHOTOS` R2 bucket (`seaclusion-guest-photos`) and emails `CONTACT_EMAIL`. The gallery lists uploads newest-first. Each notice email includes a signed **Remove this photo** link. Opening that link shows a confirmation page; the photo is deleted only after **Delete Photo** is submitted.
+`/photos/` is a public page where guests can take a photo or choose pictures from their library. The browser resizes each photo, then `POST /api/photos` stores it in the `GUEST_PHOTOS` R2 bucket (`seaclusion-guest-photos`) and emails `CONTACT_EMAIL`. Photos post right away, and the notice email lets management review and delete if needed. The gallery lists uploads newest-first. Each notice email includes a signed **Remove this photo** link that expires after 90 days. Opening that link shows a confirmation page; the photo is deleted only after **Delete Photo** is submitted. Uploads are limited to 5 MB, 5 per 10 minutes per IP, and 50 per UTC day.
 
 ## Deploy
 
@@ -90,7 +90,7 @@ After the Worker is deployed, add these in **Workers & Pages → seaclusion → 
 | `CONTACT_EMAIL` | Yes | Inbox that receives inquiries. Secret or variable. |
 | `SUBSCRIBE_FROM` | No | Verified Resend sender, for example `Seaclusion <reservations@yourdomain>`. Same secret name as Eating on 30A. |
 | `FROM` | No | Used only when `SUBSCRIBE_FROM` is empty. |
-| `PHOTOS_ADMIN_SECRET` | No | HMAC key for guest-photo delete links. If unset, the Worker derives a key from `RESEND_API_KEY`. |
+| `PHOTOS_ADMIN_SECRET` | No | HMAC key for guest-photo delete links, at least 32 bytes when set. If unset, the Worker derives a key from `RESEND_API_KEY`. |
 
 If `SUBSCRIBE_FROM` and `FROM` are both unset, the Worker sends from `Seaclusion <onboarding@resend.dev>`. That sender can deliver only to the Resend account’s own address. Keep `CONTACT_EMAIL` set to that same address until a domain is verified. After the domain is verified, set `SUBSCRIBE_FROM` to an address on it and point `CONTACT_EMAIL` at the real inbox (for example `reservations@fivestargulfrentals.com`).
 

@@ -2,7 +2,9 @@
 //
 // Storage: R2 binding GUEST_PHOTOS, bucket seaclusion-guest-photos.
 // Photos live at photos/<id>.<ext> with custom metadata. A JSON copy is also
-// stored at meta/<id>.json so listing stays consistent without D1.
+// stored at meta/<id>.json. Newest-first listing uses _index/<invTs>-<id>
+// so pagination can use R2 list() without scanning the whole bucket.
+// Daily upload counts live at _meta/daily-YYYY-MM-DD.json.
 //
 // Mail uses the same Resend secrets as /api/contact and /api/repair.
 // Delete links are HMAC-SHA256 signed with PHOTOS_ADMIN_SECRET when set,
@@ -11,12 +13,17 @@
 import { fromAddress } from "./contact.js";
 import { formatCentralTime } from "./repair.js";
 
-const MAX_BODY = 15_000_000;
-const MAX_PHOTO_BYTES = 10_000_000;
+const MAX_BODY = 8_000_000;
+const MAX_PHOTO_BYTES = 5_000_000;
 const MAX_NAME = 80;
 const MAX_CAPTION = 140;
-const WINDOW_MS = 60 * 1000;
-const MAX_PER_WINDOW = 20;
+const WINDOW_MS = 10 * 60 * 1000;
+const MAX_PER_WINDOW = 5;
+const DAILY_UPLOAD_CAP = 50;
+const LIST_DEFAULT = 48;
+const LIST_MAX = 100;
+const DELETE_TTL_SEC = 90 * 24 * 60 * 60;
+const MIN_ADMIN_SECRET_BYTES = 32;
 const RESEND_URL = "https://api.resend.com/emails";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ID_RE = /^[A-Za-z0-9_-]{8,80}$/;
@@ -24,6 +31,7 @@ const SIG_RE = /^[a-f0-9]{64}$/;
 const CANONICAL_ORIGIN = "https://seaclusion.house";
 const DELETE_DOMAIN = "seaclusion-photos-delete-v1";
 const IMAGE_EXTS = ["jpg", "png", "webp"];
+const INDEX_RE = /^_index\/(\d{16})-([A-Za-z0-9_-]{8,80})$/;
 const recentHits = new Map();
 
 function escapeHtml(value) {
@@ -34,12 +42,12 @@ function escapeHtml(value) {
     .replace(/"/g, "&quot;");
 }
 
-function json(body, status) {
+function json(body, status, cacheControl = "no-store") {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
+      "cache-control": cacheControl,
     },
   });
 }
@@ -93,6 +101,13 @@ function rateLimited(ip) {
   return false;
 }
 
+function allowedUploadOrigin(request) {
+  const origin = request.headers.get("origin");
+  if (!origin) return false;
+  const selfOrigin = new URL(request.url).origin;
+  return origin === CANONICAL_ORIGIN || origin === selfOrigin;
+}
+
 function singleLine(value) {
   return String(value ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -113,7 +128,7 @@ export function validPhotoId(id) {
   return ID_RE.test(String(id || ""));
 }
 
-function sniffImage(bytes) {
+export function sniffImage(bytes) {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return { mime: "image/jpeg", ext: "jpg" };
   }
@@ -143,6 +158,134 @@ function sniffImage(bytes) {
   ) {
     return { mime: "image/webp", ext: "webp" };
   }
+  return null;
+}
+
+function concatBytes(parts) {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function jpegMarkerHasLength(marker) {
+  return marker !== 0xd8 && marker !== 0xd9 && marker !== 0x01 && !(marker >= 0xd0 && marker <= 0xd7);
+}
+
+function keepJpegSegment(marker) {
+  if (marker === 0xe0) return true;
+  if (marker >= 0xe1 && marker <= 0xef) return false;
+  if (marker === 0xfe) return false;
+  return true;
+}
+
+export function stripJpegMetadata(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  const parts = [bytes.subarray(0, 2)];
+  let offset = 2;
+  while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) return null;
+    const marker = bytes[offset];
+    const markerStart = offset - 1;
+    offset += 1;
+    if (marker === 0xd9) {
+      parts.push(Uint8Array.of(0xff, 0xd9));
+      return concatBytes(parts);
+    }
+    if (marker === 0xda) {
+      if (offset + 1 >= bytes.length) return null;
+      const length = (bytes[offset] << 8) | bytes[offset + 1];
+      if (length < 2 || offset + length > bytes.length) return null;
+      parts.push(bytes.subarray(markerStart, bytes.length));
+      return concatBytes(parts);
+    }
+    if (!jpegMarkerHasLength(marker)) {
+      parts.push(Uint8Array.of(0xff, marker));
+      continue;
+    }
+    if (offset + 1 >= bytes.length) return null;
+    const length = (bytes[offset] << 8) | bytes[offset + 1];
+    if (length < 2 || offset + length > bytes.length) return null;
+    const segmentEnd = offset + length;
+    if (keepJpegSegment(marker)) {
+      parts.push(bytes.subarray(markerStart, segmentEnd));
+    }
+    offset = segmentEnd;
+  }
+  return null;
+}
+
+export function stripPngMetadata(bytes) {
+  if (bytes.length < 8) return null;
+  const parts = [bytes.subarray(0, 8)];
+  let offset = 8;
+  const drop = new Set(["eXIf", "tEXt", "iTXt", "zTXt"]);
+  while (offset + 12 <= bytes.length) {
+    const length = (bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+    if (length < 0 || offset + 12 + length > bytes.length) return null;
+    const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
+    const end = offset + 12 + length;
+    if (!drop.has(type)) parts.push(bytes.subarray(offset, end));
+    offset = end;
+    if (type === "IEND") return concatBytes(parts);
+  }
+  return null;
+}
+
+function fourCC(bytes, offset) {
+  return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+}
+
+function writeUint32LE(bytes, offset, value) {
+  bytes[offset] = value & 0xff;
+  bytes[offset + 1] = (value >> 8) & 0xff;
+  bytes[offset + 2] = (value >> 16) & 0xff;
+  bytes[offset + 3] = (value >> 24) & 0xff;
+}
+
+function readUint32LE(bytes, offset) {
+  return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+}
+
+export function stripWebpMetadata(bytes) {
+  if (bytes.length < 12) return null;
+  const parts = [bytes.subarray(0, 12)];
+  const riffSize = readUint32LE(bytes, 4);
+  const end = Math.min(bytes.length, 8 + riffSize);
+  let offset = 12;
+  while (offset + 8 <= end) {
+    const type = fourCC(bytes, offset);
+    const size = readUint32LE(bytes, offset + 4);
+    const padded = size + (size % 2);
+    if (offset + 8 + padded > end) return null;
+    const chunk = bytes.subarray(offset, offset + 8 + padded);
+    if (type !== "EXIF" && type !== "XMP ") {
+      if (type === "VP8X" && size >= 1) {
+        const copy = new Uint8Array(chunk);
+        copy[8] = copy[8] & ~0x0c;
+        parts.push(copy);
+      } else {
+        parts.push(chunk);
+      }
+    }
+    offset += 8 + padded;
+  }
+  const out = concatBytes(parts);
+  writeUint32LE(out, 4, out.length - 8);
+  return out;
+}
+
+export function stripImageMetadata(bytes, sniffed = sniffImage(bytes)) {
+  if (!sniffed) return null;
+  if (sniffed.ext === "jpg") return stripJpegMetadata(bytes);
+  if (sniffed.ext === "png") return stripPngMetadata(bytes);
+  if (sniffed.ext === "webp") return stripWebpMetadata(bytes);
   return null;
 }
 
@@ -195,23 +338,48 @@ function timingSafeEqual(left, right) {
   return mismatch === 0;
 }
 
+function secretBytes(value) {
+  return new TextEncoder().encode(String(value || "")).length;
+}
+
+export function dedicatedAdminSecret(env = {}) {
+  const dedicated = typeof env.PHOTOS_ADMIN_SECRET === "string" ? env.PHOTOS_ADMIN_SECRET.trim() : "";
+  if (!dedicated) return "";
+  if (secretBytes(dedicated) < MIN_ADMIN_SECRET_BYTES) return "";
+  return dedicated;
+}
+
 export async function photosSigningKey(env = {}) {
   const dedicated = typeof env.PHOTOS_ADMIN_SECRET === "string" ? env.PHOTOS_ADMIN_SECRET.trim() : "";
-  if (dedicated) return dedicated;
+  if (dedicated) return dedicatedAdminSecret(env);
   const resend = resendApiKey(env);
   if (!resend) return "";
   return hmacSha256(resend, DELETE_DOMAIN);
 }
 
-export async function signPhotoDelete(env, id) {
-  const key = await photosSigningKey(env);
-  if (!key || !validPhotoId(id)) return "";
-  return hmacSha256(key, `remove:${id}`);
+export function photoDeleteExpiry(now = Date.now()) {
+  return Math.floor(now / 1000) + DELETE_TTL_SEC;
 }
 
-export async function verifyPhotoDelete(env, id, sig) {
-  if (!validPhotoId(id) || !SIG_RE.test(String(sig || ""))) return false;
-  const expected = await signPhotoDelete(env, id);
+function parseExpiry(value) {
+  const raw = String(value || "").trim();
+  if (!/^\d{10,12}$/.test(raw)) return 0;
+  return Number(raw);
+}
+
+export async function signPhotoDelete(env, id, exp = photoDeleteExpiry()) {
+  const key = await photosSigningKey(env);
+  if (!key || !validPhotoId(id) || !parseExpiry(exp)) return "";
+  return hmacSha256(key, `remove:${id}:${exp}`);
+}
+
+export async function verifyPhotoDelete(env, id, sig, exp) {
+  const expiry = parseExpiry(exp);
+  if (!validPhotoId(id) || !SIG_RE.test(String(sig || "")) || !expiry) return false;
+  const now = Math.floor(Date.now() / 1000);
+  if (expiry < now) return false;
+  if (expiry > now + DELETE_TTL_SEC + 60) return false;
+  const expected = await signPhotoDelete(env, id, expiry);
   if (!expected) return false;
   return timingSafeEqual(expected, String(sig));
 }
@@ -222,6 +390,15 @@ function photoKey(id, ext) {
 
 function metaKey(id) {
   return `meta/${id}.json`;
+}
+
+function indexKey(uploadedAt, id) {
+  const inverted = String(10 ** 15 - Date.parse(uploadedAt)).padStart(16, "0");
+  return `_index/${inverted}-${id}`;
+}
+
+function dailyKey(date = new Date()) {
+  return `_meta/daily-${date.toISOString().slice(0, 10)}.json`;
 }
 
 function publicPhoto(record) {
@@ -244,17 +421,20 @@ function monthYear(iso) {
   }).format(date);
 }
 
-async function readMeta(bucket, id) {
-  const stored = await bucket.get(metaKey(id));
-  if (stored) {
-    try {
-      const text = typeof stored.text === "function" ? await stored.text() : "";
-      const data = text ? JSON.parse(text) : null;
-      if (data && data.id === id) return data;
-    } catch {
-      // Fall through to object metadata.
-    }
+async function readJsonObject(bucket, key) {
+  const stored = await bucket.get(key);
+  if (!stored) return null;
+  try {
+    const text = typeof stored.text === "function" ? await stored.text() : "";
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
   }
+}
+
+async function readMeta(bucket, id) {
+  const stored = await readJsonObject(bucket, metaKey(id));
+  if (stored && stored.id === id) return stored;
   for (const ext of IMAGE_EXTS) {
     const object = typeof bucket.head === "function"
       ? await bucket.head(photoKey(id, ext))
@@ -300,57 +480,48 @@ async function findPhotoObject(bucket, id) {
   return null;
 }
 
-async function listStoredPhotos(bucket) {
+async function listStoredPhotos(bucket, { limit, cursor }) {
   const photos = [];
-  const seen = new Set();
-
-  if (typeof bucket.list === "function") {
-    let cursor;
-    do {
-      const listed = await bucket.list({
-        prefix: "meta/",
-        cursor,
-      });
-      for (const item of listed.objects || []) {
-        const match = String(item.key || "").match(/^meta\/([A-Za-z0-9_-]{8,80})\.json$/);
-        if (!match) continue;
-        const record = await readMeta(bucket, match[1]);
-        if (!record || seen.has(record.id)) continue;
-        seen.add(record.id);
-        photos.push(record);
-      }
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
-
-    cursor = undefined;
-    do {
-      const listed = await bucket.list({
-        prefix: "photos/",
-        cursor,
-        include: ["customMetadata", "httpMetadata"],
-      });
-      for (const item of listed.objects || []) {
-        const match = String(item.key || "").match(/^photos\/([A-Za-z0-9_-]{8,80})\.(jpg|png|webp)$/);
-        if (!match || seen.has(match[1])) continue;
-        const meta = item.customMetadata || {};
-        seen.add(match[1]);
-        photos.push({
-          id: match[1],
-          ext: match[2],
-          contentType: meta.contentType || (item.httpMetadata && item.httpMetadata.contentType) || "",
-          guestName: meta.guestName || "",
-          caption: meta.caption || "",
-          uploadedAt: meta.uploadedAt || (item.uploaded ? new Date(item.uploaded).toISOString() : ""),
-          size: Number(meta.size || item.size || 0),
-          source: meta.source || "",
-        });
-      }
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
+  if (typeof bucket.list !== "function") return { photos, nextCursor: null };
+  const listed = await bucket.list({
+    prefix: "_index/",
+    cursor: cursor || undefined,
+    limit,
+  });
+  for (const item of listed.objects || []) {
+    const match = String(item.key || "").match(INDEX_RE);
+    if (!match) continue;
+    const record = await readMeta(bucket, match[2]);
+    if (record) photos.push(record);
   }
+  return {
+    photos,
+    nextCursor: listed.truncated ? listed.cursor || null : null,
+  };
+}
 
-  photos.sort((a, b) => String(b.uploadedAt).localeCompare(String(a.uploadedAt)));
-  return photos;
+async function dailyUploadCount(bucket) {
+  const data = await readJsonObject(bucket, dailyKey());
+  const count = data && Number(data.count);
+  return Number.isFinite(count) && count > 0 ? count : 0;
+}
+
+async function bumpDailyUploadCount(bucket) {
+  const key = dailyKey();
+  const count = (await dailyUploadCount(bucket)) + 1;
+  await bucket.put(key, JSON.stringify({ count, day: key.slice(12, 22) }), {
+    httpMetadata: { contentType: "application/json" },
+  });
+}
+
+async function deleteStoredPhoto(bucket, record) {
+  if (!record || !record.id) return;
+  if (record.ext) await bucket.delete(photoKey(record.id, record.ext));
+  for (const extra of IMAGE_EXTS) {
+    if (extra !== record.ext) await bucket.delete(photoKey(record.id, extra));
+  }
+  await bucket.delete(metaKey(record.id));
+  if (record.indexKey) await bucket.delete(record.indexKey);
 }
 
 async function parseUpload(request) {
@@ -502,7 +673,8 @@ async function sendPhotoEmail(env, record, bytes) {
   if (!to || !EMAIL_RE.test(to) || !apiKey) {
     return { ok: false, status: 503, error: "Photo uploads are not available right now." };
   }
-  const sig = await signPhotoDelete(env, record.id);
+  const exp = photoDeleteExpiry();
+  const sig = await signPhotoDelete(env, record.id, exp);
   if (!sig) {
     return { ok: false, status: 503, error: "Photo uploads are not available right now." };
   }
@@ -512,7 +684,7 @@ async function sendPhotoEmail(env, record, bytes) {
     submitted: formatCentralTime(new Date(record.uploadedAt)),
     galleryUrl: `${CANONICAL_ORIGIN}/photos`,
     imageUrl: `${CANONICAL_ORIGIN}/api/photos/image/${record.id}`,
-    removeUrl: `${CANONICAL_ORIGIN}/api/photos/remove?id=${encodeURIComponent(record.id)}&sig=${sig}`,
+    removeUrl: `${CANONICAL_ORIGIN}/api/photos/remove?id=${encodeURIComponent(record.id)}&exp=${exp}&sig=${sig}`,
   };
   const payload = {
     from: fromAddress(env),
@@ -540,7 +712,7 @@ async function sendPhotoEmail(env, record, bytes) {
       body: JSON.stringify(payload),
     });
   } catch {
-    return { ok: false, status: 502, error: "The photo was saved, but the notice email could not be sent." };
+    return { ok: false, status: 502, error: "Could not send the review email. Please try again." };
   }
 
   let result = null;
@@ -552,16 +724,37 @@ async function sendPhotoEmail(env, record, bytes) {
   const delivered =
     upstream.ok && result && typeof result.id === "string" && result.id.trim().length > 0;
   if (!delivered) {
-    return { ok: false, status: 502, error: "The photo was saved, but the notice email could not be sent." };
+    return { ok: false, status: 502, error: "Could not send the review email. Please try again." };
   }
   return { ok: true };
 }
 
-async function handleList(env) {
+async function sendPhotoEmailWithRetry(env, record, bytes) {
+  const first = await sendPhotoEmail(env, record, bytes);
+  if (first.ok || first.status === 503) return first;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  return sendPhotoEmail(env, record, bytes);
+}
+
+function parseListParams(url) {
+  const rawLimit = Number(url.searchParams.get("limit") || LIST_DEFAULT);
+  const limit = Number.isFinite(rawLimit) ? Math.min(LIST_MAX, Math.max(1, Math.floor(rawLimit))) : LIST_DEFAULT;
+  const cursor = singleLine(url.searchParams.get("cursor") || "");
+  const fresh = url.searchParams.get("fresh") === "1";
+  return { limit, cursor, fresh };
+}
+
+async function handleList(request, env) {
   const bucket = photosBucket(env);
   if (!bucket) return json({ ok: false, error: "The photo gallery is not available right now.", photos: [] }, 503);
-  const photos = (await listStoredPhotos(bucket)).map(publicPhoto);
-  return json({ ok: true, photos }, 200);
+  const params = parseListParams(new URL(request.url));
+  const listed = await listStoredPhotos(bucket, params);
+  const cache = params.fresh ? "no-store" : "public, max-age=30, must-revalidate";
+  return json({
+    ok: true,
+    photos: listed.photos.map(publicPhoto),
+    nextCursor: listed.nextCursor,
+  }, 200, cache);
 }
 
 async function handleImage(env, id) {
@@ -593,17 +786,24 @@ async function handleImage(env, id) {
     headers: {
       "content-type": contentType,
       "x-content-type-options": "nosniff",
-      "cache-control": "public, max-age=31536000, immutable",
+      "cache-control": "public, max-age=300, must-revalidate",
     },
   });
 }
 
 async function handleUpload(request, env) {
+  if (!allowedUploadOrigin(request)) {
+    return json({ ok: false, error: "Could not upload that photo." }, 403);
+  }
   if (rateLimited(clientIp(request))) {
-    return json({ ok: false, error: "Please wait a minute and try again." }, 429);
+    return json({ ok: false, error: "Please wait a few minutes and try again." }, 429);
   }
   const bucket = photosBucket(env);
   if (!bucket) return json({ ok: false, error: "Photo uploads are not available right now." }, 503);
+
+  if ((await dailyUploadCount(bucket)) >= DAILY_UPLOAD_CAP) {
+    return json({ ok: false, error: "The guest gallery cannot take more photos today. Please try again tomorrow." }, 429);
+  }
 
   const parsed = await parseUpload(request);
   if (parsed.error) return json({ ok: false, error: parsed.error }, parsed.status || 400);
@@ -626,6 +826,10 @@ async function handleUpload(request, env) {
   if (!sniffed) {
     return json({ ok: false, error: "Please upload a JPEG, PNG, or WebP photo." }, 400);
   }
+  const cleaned = stripImageMetadata(parsed.bytes, sniffed);
+  if (!cleaned || !sniffImage(cleaned)) {
+    return json({ ok: false, error: "Please upload a JPEG, PNG, or WebP photo." }, 400);
+  }
 
   const source = parsed.source === "camera" || parsed.source === "library" ? parsed.source : "";
   const id = crypto.randomUUID();
@@ -637,8 +841,9 @@ async function handleUpload(request, env) {
     guestName: parsed.guestName,
     caption: parsed.caption,
     uploadedAt,
-    size: parsed.bytes.length,
+    size: cleaned.length,
     source,
+    indexKey: indexKey(uploadedAt, id),
   };
   const customMetadata = {
     id,
@@ -650,7 +855,7 @@ async function handleUpload(request, env) {
   };
   if (source) customMetadata.source = source;
 
-  await bucket.put(photoKey(id, sniffed.ext), parsed.bytes, {
+  await bucket.put(photoKey(id, sniffed.ext), cleaned, {
     httpMetadata: { contentType: sniffed.mime },
     customMetadata,
   });
@@ -658,18 +863,21 @@ async function handleUpload(request, env) {
     httpMetadata: { contentType: "application/json" },
     customMetadata: { id, uploadedAt },
   });
+  await bucket.put(record.indexKey, id, {
+    customMetadata: { id, uploadedAt },
+  });
 
-  const mailed = await sendPhotoEmail(env, record, parsed.bytes);
-  if (!mailed.ok && mailed.status === 503) {
-    await bucket.delete(photoKey(id, sniffed.ext));
-    await bucket.delete(metaKey(id));
-    return json({ ok: false, error: mailed.error }, 503);
+  const mailed = await sendPhotoEmailWithRetry(env, record, cleaned);
+  if (!mailed.ok) {
+    await deleteStoredPhoto(bucket, record);
+    return json({ ok: false, error: mailed.error }, mailed.status === 503 ? 503 : 502);
   }
 
+  await bumpDailyUploadCount(bucket);
   return json({ ok: true, photo: publicPhoto(record) }, 200);
 }
 
-function confirmRemovePage(record, id, sig) {
+function confirmRemovePage(record, id, exp, sig) {
   const name = record.guestName ? `<p>Guest: ${escapeHtml(record.guestName)}</p>` : "";
   const caption = record.caption ? `<p>${escapeHtml(record.caption)}</p>` : "";
   return htmlPage(
@@ -681,6 +889,7 @@ function confirmRemovePage(record, id, sig) {
     ${caption}
     <form method="post" action="/api/photos/remove">
       <input type="hidden" name="id" value="${escapeHtml(id)}">
+      <input type="hidden" name="exp" value="${escapeHtml(String(exp))}">
       <input type="hidden" name="sig" value="${escapeHtml(sig)}">
       <p><button class="btn btn-solid" type="submit">Delete Photo</button></p>
     </form>
@@ -694,6 +903,7 @@ async function readRemoveFields(request) {
   if (request.method === "GET") {
     return {
       id: singleLine(url.searchParams.get("id")),
+      exp: singleLine(url.searchParams.get("exp")),
       sig: singleLine(url.searchParams.get("sig")).toLowerCase(),
     };
   }
@@ -703,10 +913,11 @@ async function readRemoveFields(request) {
       const data = await request.json();
       return {
         id: singleLine(data && data.id),
+        exp: singleLine(data && data.exp),
         sig: singleLine(data && data.sig).toLowerCase(),
       };
     } catch {
-      return { id: "", sig: "" };
+      return { id: "", exp: "", sig: "" };
     }
   }
   try {
@@ -714,10 +925,11 @@ async function readRemoveFields(request) {
     const params = new URLSearchParams(raw);
     return {
       id: singleLine(params.get("id") || url.searchParams.get("id")),
+      exp: singleLine(params.get("exp") || url.searchParams.get("exp")),
       sig: singleLine(params.get("sig") || url.searchParams.get("sig")).toLowerCase(),
     };
   } catch {
-    return { id: "", sig: "" };
+    return { id: "", exp: "", sig: "" };
   }
 }
 
@@ -731,7 +943,11 @@ async function handleRemove(request, env) {
       : htmlPage("Photo not removed", `<h1>Photo not removed</h1><p>${escapeHtml(message)}</p><p><a href="/photos/">Back to the guest gallery</a></p>`, status)
   );
 
-  if (!validPhotoId(fields.id) || !(await verifyPhotoDelete(env, fields.id, fields.sig))) {
+  const expiry = parseExpiry(fields.exp);
+  if (expiry && expiry < Math.floor(Date.now() / 1000)) {
+    return fail("That removal link has expired.", 403);
+  }
+  if (!validPhotoId(fields.id) || !(await verifyPhotoDelete(env, fields.id, fields.sig, fields.exp))) {
     return fail("That removal link is not valid.", 403);
   }
 
@@ -742,19 +958,13 @@ async function handleRemove(request, env) {
   if (!found) return fail("That photo is already gone.", 404);
 
   if (request.method === "GET") {
-    return confirmRemovePage(found.meta, fields.id, fields.sig);
+    return confirmRemovePage(found.meta, fields.id, fields.exp, fields.sig);
   }
   if (request.method !== "POST") {
     return fail("Use the delete button to remove this photo.", 405);
   }
 
-  const ext = found.meta.ext;
-  if (ext) await bucket.delete(photoKey(fields.id, ext));
-  for (const extra of IMAGE_EXTS) {
-    if (extra !== ext) await bucket.delete(photoKey(fields.id, extra));
-  }
-  await bucket.delete(metaKey(fields.id));
-
+  await deleteStoredPhoto(bucket, found.meta);
   if (asJson) return json({ ok: true }, 200);
   return htmlPage(
     "Photo removed",
@@ -770,7 +980,7 @@ export async function handlePhotos(request, env = {}) {
   const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
   if (pathname === "/api/photos") {
-    if (request.method === "GET") return handleList(env);
+    if (request.method === "GET") return handleList(request, env);
     if (request.method === "POST") return handleUpload(request, env);
     return json({ ok: false, error: "Use the photo gallery to upload a photo." }, 405);
   }
@@ -793,4 +1003,4 @@ export async function handlePhotos(request, env = {}) {
   return json({ ok: false, error: "Not found" }, 404);
 }
 
-export { monthYear, sniffImage };
+export { monthYear };

@@ -91,12 +91,12 @@ try {
     });
     const page = await context.newPage();
     const uploaded = [];
-    await page.route("**/api/photos", async (route) => {
+    await page.route("**/api/photos**", async (route) => {
       if (route.request().method() === "GET") {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ ok: true, photos: uploaded }),
+          body: JSON.stringify({ ok: true, photos: uploaded, nextCursor: null }),
         });
         return;
       }

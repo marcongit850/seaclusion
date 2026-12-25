@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import {
   handlePhotos,
+  photoDeleteExpiry,
   signPhotoDelete,
+  stripImageMetadata,
   validPhotoId,
   verifyPhotoDelete,
 } from "../src/photos.js";
@@ -10,10 +12,11 @@ import { CONTENT_SECURITY_POLICY } from "../src/security.js";
 
 const INBOX = "inbox@example.com";
 const API_KEY = "re_test_secret";
-const ADMIN_SECRET = "photos-admin-test-secret";
-const RESEND_URL = "https://api.resend.com/emails";
+const ADMIN_SECRET = "photos-admin-test-secret-32bytes";
+const ORIGIN = "https://seaclusion.house";
 const JPEG_B64 = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
 const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const WEBP_B64 = "UklGRhYAAABXRUJQVlA4TAoAAAAvAAAAAAfQ//73v/+BiAA=";
 const JPEG = Buffer.from(JPEG_B64, "base64");
 const PNG = Buffer.from(PNG_B64, "base64");
 let fetchCalls = [];
@@ -36,6 +39,56 @@ function okResend() {
     status: 200,
     headers: { "content-type": "application/json" },
   });
+}
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let i = 0; i < 8; i += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type);
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])));
+  return Buffer.concat([length, typeBuf, data, crc]);
+}
+
+function jpegWithExif() {
+  const payload = Buffer.from("Exif\0\0GPSLatitude-fake-gps-bytes");
+  const length = payload.length + 2;
+  const app1 = Buffer.from([0xff, 0xe1, (length >> 8) & 0xff, length & 0xff]);
+  return Buffer.concat([JPEG.subarray(0, 2), app1, payload, JPEG.subarray(2)]);
+}
+
+function pngWithExif() {
+  const iend = PNG.lastIndexOf(Buffer.from("IEND")) - 4;
+  return Buffer.concat([
+    PNG.subarray(0, iend),
+    pngChunk("eXIf", Buffer.from("GPSLatitude-fake-gps-bytes")),
+    pngChunk("tEXt", Buffer.from("Comment\0hidden")),
+    PNG.subarray(iend),
+  ]);
+}
+
+function webpWithExif() {
+  const raw = Buffer.from(WEBP_B64, "base64");
+  const base = raw.subarray(0, 8 + raw.readUInt32LE(4));
+  const payload = Buffer.from("GPSLatitude-fake-gps-bytes");
+  const chunk = Buffer.alloc(8 + payload.length + (payload.length % 2));
+  chunk.write("EXIF", 0);
+  chunk.writeUInt32LE(payload.length, 4);
+  payload.copy(chunk, 8);
+  const out = Buffer.concat([base, chunk]);
+  out.writeUInt32LE(out.length - 8, 4);
+  return out;
 }
 
 function createBucket() {
@@ -87,20 +140,28 @@ function createBucket() {
     async delete(key) {
       store.delete(key);
     },
-    async list({ prefix = "", cursor, include } = {}) {
-      const objects = [...store.entries()]
-        .filter(([key]) => key.startsWith(prefix))
-        .map(([key, item]) => {
-          const object = {
-            key,
-            size: item.bytes.length,
-            uploaded: item.uploaded,
-          };
-          if (!include || include.includes("customMetadata")) object.customMetadata = item.customMetadata;
-          if (!include || include.includes("httpMetadata")) object.httpMetadata = item.httpMetadata;
-          return object;
-        });
-      return { objects, truncated: false, cursor };
+    async list({ prefix = "", cursor, include, limit } = {}) {
+      const keys = [...store.keys()].filter((key) => key.startsWith(prefix)).sort();
+      const start = cursor ? Number(cursor) : 0;
+      const size = Number.isFinite(limit) ? limit : keys.length;
+      const slice = keys.slice(start, start + size);
+      const next = start + slice.length;
+      const objects = slice.map((key) => {
+        const item = store.get(key);
+        const object = {
+          key,
+          size: item.bytes.length,
+          uploaded: item.uploaded,
+        };
+        if (!include || include.includes("customMetadata")) object.customMetadata = item.customMetadata;
+        if (!include || include.includes("httpMetadata")) object.httpMetadata = item.httpMetadata;
+        return object;
+      });
+      return {
+        objects,
+        truncated: next < keys.length,
+        cursor: next < keys.length ? String(next) : undefined,
+      };
     },
   };
 }
@@ -129,14 +190,17 @@ async function uploadJson(body, {
   ip = "203.0.113.140",
   env,
   method = "POST",
+  origin = ORIGIN,
 } = {}) {
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json",
+    "cf-connecting-ip": ip,
+  };
+  if (origin) headers.origin = origin;
   const request = new Request("https://seaclusion.house/api/photos", {
     method,
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json",
-      "cf-connecting-ip": ip,
-    },
+    headers,
     body: method === "GET" ? undefined : JSON.stringify(body),
   });
   const response = await handlePhotos(request, env);
@@ -147,15 +211,18 @@ async function uploadJson(body, {
 async function uploadForm(fields, {
   ip = "203.0.113.141",
   env,
+  origin = ORIGIN,
 } = {}) {
   const form = new FormData();
   for (const [key, value] of Object.entries(fields)) form.append(key, value);
+  const headers = {
+    accept: "application/json",
+    "cf-connecting-ip": ip,
+  };
+  if (origin) headers.origin = origin;
   const request = new Request("https://seaclusion.house/api/photos", {
     method: "POST",
-    headers: {
-      accept: "application/json",
-      "cf-connecting-ip": ip,
-    },
+    headers,
     body: form,
   });
   const response = await handlePhotos(request, env);
@@ -212,9 +279,14 @@ await check("uploads a JPEG, lists it newest-first, and serves the image", async
   const listed = await handlePhotos(new Request("https://seaclusion.house/api/photos"), env);
   const listBody = await listed.json();
   assert.equal(listed.status, 200);
+  assert.equal(listed.headers.get("cache-control"), "public, max-age=30, must-revalidate");
   assert.equal(listBody.photos.length, 2);
   assert.equal(listBody.photos[0].id, second.json.photo.id);
   assert.equal(listBody.photos[1].id, first.json.photo.id);
+  assert.equal(listBody.nextCursor, null);
+
+  const fresh = await handlePhotos(new Request("https://seaclusion.house/api/photos?fresh=1"), env);
+  assert.equal(fresh.headers.get("cache-control"), "no-store");
 
   const image = await handlePhotos(
     new Request(`https://seaclusion.house/api/photos/image/${first.json.photo.id}`),
@@ -223,7 +295,7 @@ await check("uploads a JPEG, lists it newest-first, and serves the image", async
   assert.equal(image.status, 200);
   assert.equal(image.headers.get("content-type"), "image/jpeg");
   assert.equal(image.headers.get("x-content-type-options"), "nosniff");
-  assert.match(image.headers.get("cache-control"), /max-age=31536000/);
+  assert.equal(image.headers.get("cache-control"), "public, max-age=300, must-revalidate");
   const bytes = new Uint8Array(await image.arrayBuffer());
   assert.equal(bytes[0], 0xff);
   assert.equal(bytes[1], 0xd8);
@@ -236,11 +308,14 @@ await check("uploads a JPEG, lists it newest-first, and serves the image", async
   assert.match(payload.text, /Caption: Sunset from the deck/);
   assert.match(payload.text, /https:\/\/seaclusion\.house\/photos/);
   assert.match(payload.text, /https:\/\/seaclusion\.house\/api\/photos\/remove\?id=/);
+  assert.match(payload.text, /exp=/);
   assert.match(payload.html, /Remove this photo/);
   assert.match(payload.html, /The Smith Family/);
   assert.equal(payload.attachments.length, 1);
   assert.equal(payload.html.includes(INBOX), false);
   assert.equal(payload.html.includes("—"), false);
+  assert.equal([...bucket.store.keys()].some((key) => key.startsWith("_meta/daily-")), true);
+  assert.equal([...bucket.store.keys()].some((key) => key.startsWith("_index/")), true);
 });
 
 await check("escapes guest names and captions in the notice email", async () => {
@@ -259,7 +334,7 @@ await check("escapes guest names and captions in the notice email", async () => 
   assert.match(payload.html, /Pool &amp; deck/);
 });
 
-await check("rejects non-image bytes, oversized photos, and a filled honeypot", async () => {
+await check("rejects non-image bytes, oversized photos, a filled honeypot, and cross-origin posts", async () => {
   installFetch(async () => { throw new Error("should not send"); });
   const env = envWith(createBucket());
   const fake = await uploadJson({
@@ -270,7 +345,7 @@ await check("rejects non-image bytes, oversized photos, and a filled honeypot", 
   assert.equal(fake.response.status, 400);
   assert.match(fake.json.error, /JPEG, PNG, or WebP/i);
 
-  const huge = Buffer.alloc(10_000_001, 0xff);
+  const huge = Buffer.alloc(5_000_001, 0xff);
   huge[0] = 0xff;
   huge[1] = 0xd8;
   huge[2] = 0xff;
@@ -287,8 +362,23 @@ await check("rejects non-image bytes, oversized photos, and a filled honeypot", 
     company: "not-a-person",
   }, { ip: "203.0.113.147", env });
   assert.equal(honey.response.status, 400);
+
+  const cross = await uploadJson({
+    type: "image/jpeg",
+    content: JPEG_B64,
+    company: "",
+  }, { ip: "203.0.113.170", env, origin: "https://evil.example" });
+  assert.equal(cross.response.status, 403);
+
+  const missing = await uploadJson({
+    type: "image/jpeg",
+    content: JPEG_B64,
+    company: "",
+  }, { ip: "203.0.113.171", env, origin: "" });
+  assert.equal(missing.response.status, 403);
+
   assert.equal(fetchCalls.length, 0);
-  assert.equal(env.GUEST_PHOTOS.store.size, 0);
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("photos/")), false);
 });
 
 await check("rejects path traversal ids when serving images", async () => {
@@ -314,12 +404,13 @@ await check("GET remove confirms and does not delete; POST deletes", async () =>
     company: "",
   }, { ip: "203.0.113.148", env });
   const id = uploaded.json.photo.id;
-  const sig = await signPhotoDelete(env, id);
-  assert.equal(await verifyPhotoDelete(env, id, sig), true);
-  assert.equal(await verifyPhotoDelete(env, id, "0".repeat(64)), false);
+  const exp = photoDeleteExpiry();
+  const sig = await signPhotoDelete(env, id, exp);
+  assert.equal(await verifyPhotoDelete(env, id, sig, exp), true);
+  assert.equal(await verifyPhotoDelete(env, id, "0".repeat(64), exp), false);
 
   const confirm = await handlePhotos(
-    new Request(`https://seaclusion.house/api/photos/remove?id=${id}&sig=${sig}`),
+    new Request(`https://seaclusion.house/api/photos/remove?id=${id}&exp=${exp}&sig=${sig}`),
     env,
   );
   const confirmHtml = await confirm.text();
@@ -331,16 +422,26 @@ await check("GET remove confirms and does not delete; POST deletes", async () =>
   assert.equal(bucket.store.has(`photos/${id}.jpg`), true);
 
   const bad = await handlePhotos(
-    new Request(`https://seaclusion.house/api/photos/remove?id=${id}&sig=${"a".repeat(64)}`),
+    new Request(`https://seaclusion.house/api/photos/remove?id=${id}&exp=${exp}&sig=${"a".repeat(64)}`),
     env,
   );
   assert.equal(bad.status, 403);
   assert.equal(bucket.store.has(`photos/${id}.jpg`), true);
 
+  const expiredExp = Math.floor(Date.now() / 1000) - 10;
+  const expiredSig = await signPhotoDelete(env, id, expiredExp);
+  const expired = await handlePhotos(
+    new Request(`https://seaclusion.house/api/photos/remove?id=${id}&exp=${expiredExp}&sig=${expiredSig}`),
+    env,
+  );
+  assert.equal(expired.status, 403);
+  assert.match(await expired.text(), /expired/i);
+  assert.equal(bucket.store.has(`photos/${id}.jpg`), true);
+
   const removed = await handlePhotos(new Request("https://seaclusion.house/api/photos/remove", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ id, sig }).toString(),
+    body: new URLSearchParams({ id, exp: String(exp), sig }).toString(),
   }), env);
   const removedHtml = await removed.text();
   assert.equal(removed.status, 200);
@@ -358,18 +459,32 @@ await check("GET remove confirms and does not delete; POST deletes", async () =>
 await check("derives a delete key from RESEND_API_KEY when PHOTOS_ADMIN_SECRET is unset", async () => {
   const env = { RESEND_API_KEY: API_KEY };
   const id = "abcd1234-photo";
-  const derived = await signPhotoDelete(env, id);
-  const dedicated = await signPhotoDelete({ ...env, PHOTOS_ADMIN_SECRET: ADMIN_SECRET }, id);
+  const exp = photoDeleteExpiry();
+  const derived = await signPhotoDelete(env, id, exp);
+  const dedicated = await signPhotoDelete({ ...env, PHOTOS_ADMIN_SECRET: ADMIN_SECRET }, id, exp);
   assert.equal(derived.length, 64);
   assert.notEqual(derived, dedicated);
-  assert.equal(await verifyPhotoDelete(env, id, derived), true);
+  assert.equal(await verifyPhotoDelete(env, id, derived, exp), true);
+});
+
+await check("rejects a short PHOTOS_ADMIN_SECRET", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const env = envWith(createBucket(), { PHOTOS_ADMIN_SECRET: "too-short-secret" });
+  const uploaded = await uploadJson({
+    type: "image/jpeg",
+    content: JPEG_B64,
+    company: "",
+  }, { ip: "203.0.113.172", env });
+  assert.equal(uploaded.response.status, 503);
+  assert.equal(await signPhotoDelete(env, "abcd1234-photo"), "");
+  assert.equal([...env.GUEST_PHOTOS.store.keys()].some((key) => key.startsWith("photos/")), false);
 });
 
 await check("rate limits repeated photo uploads from one address", async () => {
   installFetch(async () => okResend());
   const env = envWith(createBucket());
   const ip = "203.0.113.149";
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     const { response } = await uploadJson({
       type: "image/jpeg",
       content: JPEG_B64,
@@ -383,6 +498,116 @@ await check("rate limits repeated photo uploads from one address", async () => {
     company: "",
   }, { ip, env });
   assert.equal(blocked.response.status, 429);
+});
+
+await check("enforces the daily global upload cap", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const bucket = createBucket();
+  const day = new Date().toISOString().slice(0, 10);
+  await bucket.put(`_meta/daily-${day}.json`, JSON.stringify({ count: 50, day }));
+  const env = envWith(bucket);
+  const blocked = await uploadJson({
+    type: "image/jpeg",
+    content: JPEG_B64,
+    company: "",
+  }, { ip: "203.0.113.173", env });
+  assert.equal(blocked.response.status, 429);
+  assert.match(blocked.json.error, /today/i);
+  assert.equal(fetchCalls.length, 0);
+});
+
+await check("paginates gallery listing with limit and cursor", async () => {
+  installFetch(async () => okResend());
+  const env = envWith(createBucket());
+  const ids = [];
+  for (let i = 0; i < 3; i += 1) {
+    const uploaded = await uploadJson({
+      type: "image/jpeg",
+      content: JPEG_B64,
+      company: "",
+    }, { ip: `203.0.113.${180 + i}`, env });
+    ids.push(uploaded.json.photo.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const first = await handlePhotos(new Request("https://seaclusion.house/api/photos?limit=2"), env);
+  const firstBody = await first.json();
+  assert.equal(firstBody.photos.length, 2);
+  assert.equal(firstBody.photos[0].id, ids[2]);
+  assert.equal(Boolean(firstBody.nextCursor), true);
+  const second = await handlePhotos(
+    new Request(`https://seaclusion.house/api/photos?limit=2&cursor=${encodeURIComponent(firstBody.nextCursor)}`),
+    env,
+  );
+  const secondBody = await second.json();
+  assert.equal(secondBody.photos.length, 1);
+  assert.equal(secondBody.photos[0].id, ids[0]);
+  assert.equal(secondBody.nextCursor, null);
+});
+
+await check("retries Resend once and rolls back the photo if email still fails", async () => {
+  let attempts = 0;
+  installFetch(async () => {
+    attempts += 1;
+    return new Response(JSON.stringify({ name: "application_error" }), { status: 502 });
+  });
+  const bucket = createBucket();
+  const env = envWith(bucket);
+  const failed = await uploadJson({
+    type: "image/jpeg",
+    content: JPEG_B64,
+    company: "",
+  }, { ip: "203.0.113.184", env });
+  assert.equal(failed.response.status, 502);
+  assert.equal(attempts, 2);
+  assert.equal([...bucket.store.keys()].some((key) => key.startsWith("photos/")), false);
+  assert.equal([...bucket.store.keys()].some((key) => key.startsWith("meta/")), false);
+
+  attempts = 0;
+  installFetch(async () => {
+    attempts += 1;
+    if (attempts === 1) return new Response("nope", { status: 500 });
+    return okResend();
+  });
+  const recovered = await uploadJson({
+    type: "image/jpeg",
+    content: JPEG_B64,
+    company: "",
+  }, { ip: "203.0.113.185", env });
+  assert.equal(recovered.response.status, 200);
+  assert.equal(attempts, 2);
+});
+
+await check("strips EXIF and text metadata from JPEG, PNG, and WebP", async () => {
+  const jpeg = jpegWithExif();
+  const png = pngWithExif();
+  const webp = webpWithExif();
+  assert.equal(jpeg.includes(Buffer.from("GPSLatitude-fake-gps-bytes")), true);
+  assert.equal(png.includes(Buffer.from("GPSLatitude-fake-gps-bytes")), true);
+  assert.equal(webp.includes(Buffer.from("GPSLatitude-fake-gps-bytes")), true);
+
+  const cleanJpeg = Buffer.from(stripImageMetadata(jpeg));
+  const cleanPng = Buffer.from(stripImageMetadata(png));
+  const cleanWebp = Buffer.from(stripImageMetadata(webp));
+  assert.equal(cleanJpeg.includes(Buffer.from("GPSLatitude-fake-gps-bytes")), false);
+  assert.equal(cleanPng.includes(Buffer.from("GPSLatitude-fake-gps-bytes")), false);
+  assert.equal(cleanPng.includes(Buffer.from("hidden")), false);
+  assert.equal(cleanWebp.includes(Buffer.from("GPSLatitude-fake-gps-bytes")), false);
+  assert.equal(cleanJpeg[0], 0xff);
+  assert.equal(cleanJpeg[1], 0xd8);
+  assert.equal(cleanPng.subarray(0, 8).equals(PNG.subarray(0, 8)), true);
+  assert.equal(cleanWebp.subarray(0, 4).toString(), "RIFF");
+  assert.equal(cleanWebp.subarray(8, 12).toString(), "WEBP");
+
+  installFetch(async () => okResend());
+  const env = envWith(createBucket());
+  const uploaded = await uploadJson({
+    type: "image/jpeg",
+    content: jpeg.toString("base64"),
+    company: "",
+  }, { ip: "203.0.113.186", env });
+  assert.equal(uploaded.response.status, 200);
+  const stored = env.GUEST_PHOTOS.store.get(`photos/${uploaded.json.photo.id}.jpg`);
+  assert.equal(Buffer.from(stored.bytes).includes(Buffer.from("GPSLatitude-fake-gps-bytes")), false);
 });
 
 await check("worker handles /api/photos and keeps security headers", async () => {

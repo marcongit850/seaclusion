@@ -1329,7 +1329,16 @@ textarea { min-height: 9rem; resize: vertical; }
 .photos-load-error { color: var(--danger); font-weight: 700; }
 
 .photos-empty[hidden],
-.photos-load-error[hidden] { display: none; }
+.photos-load-error[hidden],
+.photos-more[hidden] { display: none; }
+
+.photos-more-wrap { margin: 1.4rem 0 0; }
+
+.photos-more {
+  min-height: 3.2rem;
+  font-size: 1rem;
+  letter-spacing: 0.06em;
+}
 
 .guest-photo-grid {
   display: grid;
