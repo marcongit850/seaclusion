@@ -4,6 +4,7 @@ import {
   photoDeleteExpiry,
   signPhotoDelete,
   stripImageMetadata,
+  stripVideoMetadata,
   validPhotoId,
   verifyPhotoDelete,
 } from "../src/photos.js";
@@ -30,8 +31,9 @@ const MOV = Buffer.from([
   0x71, 0x74, 0x20, 0x20,
 ]);
 const WEBM = Buffer.from([
-  0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00,
-  0x00, 0x00, 0x00, 0x1f, 0x42, 0x86, 0x81, 0x01,
+  0x1a, 0x45, 0xdf, 0xa3, 0x8b,
+  0x42, 0x86, 0x81, 0x01,
+  0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d,
 ]);
 let fetchCalls = [];
 const realFetch = globalThis.fetch;
@@ -133,8 +135,10 @@ function createBucket() {
     };
   }
 
+  const calls = { get: 0, head: 0 };
   return {
     store,
+    calls,
     async put(key, value, options = {}) {
       store.set(key, {
         bytes: toBytes(value),
@@ -144,6 +148,7 @@ function createBucket() {
       });
     },
     async get(key, options = {}) {
+      calls.get += 1;
       const item = store.get(key);
       if (!item) return null;
       if (!options.range) return wrap(key, item);
@@ -167,6 +172,7 @@ function createBucket() {
       return object;
     },
     async head(key) {
+      calls.head += 1;
       const item = store.get(key);
       return item ? wrap(key, item) : null;
     },
@@ -664,7 +670,7 @@ await check("aborts an oversized upload stream when Content-Length is missing", 
   let sent = 0;
   const stream = new ReadableStream({
     pull(controller) {
-      if (sent > 52) {
+      if (sent > 11) {
         controller.close();
         return;
       }
@@ -731,9 +737,8 @@ await check("uploads MP4, MOV, and WebM videos and lists kind plus contentType",
   assert.equal(mov.json.photo.contentType, "video/quicktime");
   assert.equal(env.GUEST_PHOTOS.store.has(`photos/${mov.json.photo.id}.mov`), true);
 
-  const webm = await uploadJson({
-    type: "video/webm",
-    content: WEBM.toString("base64"),
+  const webm = await uploadForm({
+    photo: new File([WEBM], "clip.webm", { type: "video/webm" }),
     company: "",
   }, { ip: "203.0.113.193", env });
   assert.equal(webm.response.status, 200);
@@ -776,7 +781,7 @@ await check("defaults missing kind to photo for older gallery records", async ()
   assert.equal(body.photos[0].contentType, "image/jpeg");
 });
 
-await check("rejects mismatched MIME types, unknown video bytes, and videos over 50 MB", async () => {
+await check("rejects mismatched MIME types, unknown video bytes, and videos over 10 MB", async () => {
   installFetch(async () => { throw new Error("should not send"); });
   const env = envWith(createBucket());
   const mismatch = await uploadForm({
@@ -792,7 +797,7 @@ await check("rejects mismatched MIME types, unknown video bytes, and videos over
   }, { ip: "203.0.113.195", env });
   assert.equal(webmAsMp4.response.status, 400);
 
-  const huge = Buffer.alloc(50_000_001, 0);
+  const huge = Buffer.alloc(10_000_001, 0);
   MP4.copy(huge, 0);
   const oversized = await uploadForm({
     photo: new File([huge], "clip.mp4", { type: "video/mp4" }),
@@ -835,6 +840,113 @@ await check("serves video bytes with HTTP Range support for Safari playback", as
   }), env);
   assert.equal(invalid.status, 416);
   assert.equal(invalid.headers.get("content-range"), `bytes */${MP4.length}`);
+
+  const multi = await handlePhotos(new Request(`https://seaclusion.house/api/photos/image/${id}`, {
+    headers: { range: "bytes=0-1,2-3" },
+  }), env);
+  assert.equal(multi.status, 416);
+  assert.equal(multi.headers.get("content-range"), `bytes */${MP4.length}`);
+});
+
+function isoBox(type, payload) {
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const out = Buffer.alloc(8 + body.length);
+  out.writeUInt32BE(out.length, 0);
+  out.write(type, 4, 4, "latin1");
+  body.copy(out, 8);
+  return out;
+}
+
+function mp4WithGps() {
+  const ftyp = Buffer.from(MP4);
+  const xyz = isoBox("\u00a9xyz", Buffer.from("+30.3719-086.3436/"));
+  const loci = isoBox("loci", Buffer.from("GPS-loci-bytes"));
+  const udta = isoBox("udta", Buffer.concat([xyz, loci]));
+  const meta = isoBox("meta", Buffer.concat([Buffer.alloc(4), isoBox("\u00a9xyz", Buffer.from("GPSLatitude-fake"))]));
+  const moov = isoBox("moov", Buffer.concat([udta, meta]));
+  const mdat = isoBox("mdat", Buffer.from("fake-media"));
+  return Buffer.concat([ftyp, moov, mdat]);
+}
+
+await check("scrubs MP4 and MOV GPS boxes in place without changing file length", async () => {
+  const raw = mp4WithGps();
+  assert.equal(raw.includes(Buffer.from("+30.3719-086.3436/")), true);
+  assert.equal(raw.includes(Buffer.from("GPS-loci-bytes")), true);
+  const clean = Buffer.from(stripVideoMetadata(raw));
+  assert.equal(clean.length, raw.length);
+  assert.equal(clean.includes(Buffer.from("+30.3719-086.3436/")), false);
+  assert.equal(clean.includes(Buffer.from("GPS-loci-bytes")), false);
+  assert.equal(clean.includes(Buffer.from("GPSLatitude-fake")), false);
+  assert.equal(clean.subarray(4, 8).toString(), "ftyp");
+  assert.equal(clean.includes(Buffer.from("free")), true);
+
+  installFetch(async () => okResend());
+  const env = envWith(createBucket());
+  const uploaded = await uploadForm({
+    photo: new File([raw], "clip.mp4", { type: "video/mp4" }),
+    company: "",
+  }, { ip: "203.0.113.198", env });
+  assert.equal(uploaded.response.status, 200);
+  const stored = Buffer.from(env.GUEST_PHOTOS.store.get(`photos/${uploaded.json.photo.id}.mp4`).bytes);
+  assert.equal(stored.length, raw.length);
+  assert.equal(stored.includes(Buffer.from("+30.3719-086.3436/")), false);
+  assert.equal(stored.includes(Buffer.from("GPSLatitude-fake")), false);
+});
+
+await check("rejects JSON video uploads and unknown ftyp brands", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const env = envWith(createBucket());
+  const jsonVideo = await uploadJson({
+    type: "video/webm",
+    content: WEBM.toString("base64"),
+    company: "",
+  }, { ip: "203.0.113.199", env });
+  assert.equal(jsonVideo.response.status, 415);
+
+  const badBrand = Buffer.from(MP4);
+  badBrand.write("xxxx", 8, 4, "ascii");
+  badBrand.write("yyyy", 16, 4, "ascii");
+  badBrand.write("zzzz", 20, 4, "ascii");
+  const rejected = await uploadForm({
+    photo: new File([badBrand], "clip.mp4", { type: "video/mp4" }),
+    company: "",
+  }, { ip: "203.0.113.200", env });
+  assert.equal(rejected.response.status, 400);
+  assert.equal(fetchCalls.length, 0);
+});
+
+await check("enforces the daily video upload cap", async () => {
+  installFetch(async () => { throw new Error("should not send"); });
+  const bucket = createBucket();
+  const day = new Date().toISOString().slice(0, 10);
+  await bucket.put(`_meta/daily-${day}.json`, JSON.stringify({ count: 15, videoCount: 15, day }));
+  const env = envWith(bucket);
+  const blocked = await uploadForm({
+    photo: new File([MP4], "clip.mp4", { type: "video/mp4" }),
+    company: "",
+  }, { ip: "203.0.113.201", env });
+  assert.equal(blocked.response.status, 429);
+  assert.match(blocked.json.error, /videos today/i);
+  assert.equal(fetchCalls.length, 0);
+});
+
+await check("serves Range requests with head plus a single ranged get", async () => {
+  installFetch(async () => okResend());
+  const bucket = createBucket();
+  const env = envWith(bucket);
+  const uploaded = await uploadForm({
+    photo: new File([MP4], "clip.mp4", { type: "video/mp4" }),
+    company: "",
+  }, { ip: "203.0.113.202", env });
+  const id = uploaded.json.photo.id;
+  bucket.calls.get = 0;
+  bucket.calls.head = 0;
+  const partial = await handlePhotos(new Request(`https://seaclusion.house/api/photos/image/${id}`, {
+    headers: { range: "bytes=4-7" },
+  }), env);
+  assert.equal(partial.status, 206);
+  assert.equal(bucket.calls.head >= 1, true);
+  assert.equal(bucket.calls.get, 2);
 });
 
 if (process.exitCode) {

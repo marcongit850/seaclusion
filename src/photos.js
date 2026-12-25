@@ -15,14 +15,15 @@
 import { fromAddress } from "./contact.js";
 import { formatCentralTime } from "./repair.js";
 
-const MAX_BODY = 52_000_000;
+const MAX_BODY = 11_000_000;
 const MAX_PHOTO_BYTES = 5_000_000;
-const MAX_VIDEO_BYTES = 50_000_000;
+const MAX_VIDEO_BYTES = 10_000_000;
 const MAX_NAME = 80;
 const MAX_CAPTION = 140;
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_PER_WINDOW = 5;
 const DAILY_UPLOAD_CAP = 50;
+const DAILY_VIDEO_CAP = 15;
 const LIST_DEFAULT = 48;
 const LIST_MAX = 100;
 const DELETE_TTL_SEC = 90 * 24 * 60 * 60;
@@ -42,6 +43,16 @@ const VIDEO_TYPES = {
   "video/mov": { mime: "video/quicktime", ext: "mov" },
   "video/webm": { mime: "video/webm", ext: "webm" },
 };
+const MP4_BRANDS = new Set([
+  "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9",
+  "mp41", "mp42", "mp71", "avc1", "M4V ", "M4A ", "M4P ", "M4B ",
+  "dash", "msdh", "msix", "cmfc", "iso5",
+]);
+const ISO_CONTAINERS = new Set([
+  "moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "mvex", "moof", "traf", "mfra", "udta", "meta",
+]);
+const ISO_SCRUB_BOXES = new Set(["udta", "meta", "loci", "\u00a9xyz", "xyz ", "gps "]);
+const XMP_UUID = "BE7ACFCB97A942E89C71999491E3AFAC";
 const INDEX_RE = /^_index\/(\d{16})-([A-Za-z0-9_-]{8,80})$/;
 const recentHits = new Map();
 
@@ -172,14 +183,12 @@ export function sniffImage(bytes) {
   return null;
 }
 
-function hasFtypBox(bytes) {
-  return (
-    bytes.length >= 8 &&
-    bytes[4] === 0x66 &&
-    bytes[5] === 0x74 &&
-    bytes[6] === 0x79 &&
-    bytes[7] === 0x70
-  );
+function readUint32BE(bytes, offset) {
+  return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+}
+
+function fourCCAt(bytes, offset) {
+  return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
 }
 
 function hasWebmHeader(bytes) {
@@ -192,26 +201,209 @@ function hasWebmHeader(bytes) {
   );
 }
 
-function isoBrand(bytes) {
-  if (bytes.length < 12) return "";
-  return String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+function parseFtyp(bytes) {
+  if (bytes.length < 16) return null;
+  if (fourCCAt(bytes, 4) !== "ftyp") return null;
+  const size = readUint32BE(bytes, 0);
+  if (size < 16 || size > bytes.length || (size - 16) % 4 !== 0) return null;
+  const major = fourCCAt(bytes, 8);
+  const compatible = [];
+  for (let offset = 16; offset + 4 <= size; offset += 4) compatible.push(fourCCAt(bytes, offset));
+  return { size, major, compatible };
 }
 
-export function sniffVideo(bytes, declaredType = "", filename = "") {
-  const declared = String(declaredType || "").toLowerCase();
-  const name = String(filename || "").toLowerCase();
-  if (hasFtypBox(bytes)) {
-    const wantsMov =
-      declared === "video/quicktime" ||
-      declared === "video/mov" ||
-      (!declared && (name.endsWith(".mov") || isoBrand(bytes) === "qt  "));
-    if (wantsMov) return { mime: "video/quicktime", ext: "mov", kind: "video" };
+function classifyIsoBrands(ftyp) {
+  const brands = [ftyp.major, ...ftyp.compatible];
+  if (ftyp.major === "qt  ") return { mime: "video/quicktime", ext: "mov", kind: "video" };
+  if (MP4_BRANDS.has(ftyp.major) || brands.some((brand) => MP4_BRANDS.has(brand))) {
     return { mime: "video/mp4", ext: "mp4", kind: "video" };
   }
-  if (hasWebmHeader(bytes)) {
+  return null;
+}
+
+function readEbmlVint(bytes, offset, keepMarker) {
+  if (offset >= bytes.length) return null;
+  const first = bytes[offset];
+  let length = 1;
+  let mask = 0x80;
+  while (length <= 8 && (first & mask) === 0) {
+    length += 1;
+    mask >>= 1;
+  }
+  if (length > 8 || offset + length > bytes.length) return null;
+  let value = keepMarker ? first : first & (mask - 1);
+  for (let i = 1; i < length; i += 1) value = value * 256 + bytes[offset + i];
+  return { length, value };
+}
+
+function webmDocType(bytes) {
+  if (!hasWebmHeader(bytes)) return "";
+  const headerSize = readEbmlVint(bytes, 4, false);
+  if (!headerSize) return "";
+  let offset = 4 + headerSize.length;
+  const end = Math.min(bytes.length, offset + headerSize.value);
+  while (offset < end) {
+    const id = readEbmlVint(bytes, offset, true);
+    if (!id) return "";
+    const size = readEbmlVint(bytes, offset + id.length, false);
+    if (!size) return "";
+    const dataStart = offset + id.length + size.length;
+    const dataEnd = dataStart + size.value;
+    if (dataEnd > end) return "";
+    if (id.value === 0x4282) {
+      return String.fromCharCode(...bytes.subarray(dataStart, dataEnd));
+    }
+    offset = dataEnd;
+  }
+  return "";
+}
+
+export function sniffVideo(bytes) {
+  const ftyp = parseFtyp(bytes);
+  if (ftyp) return classifyIsoBrands(ftyp);
+  if (webmDocType(bytes) === "webm") {
     return { mime: "video/webm", ext: "webm", kind: "video" };
   }
   return null;
+}
+
+function readIsoBox(bytes, offset, end) {
+  if (offset + 8 > end) return null;
+  let size = readUint32BE(bytes, offset);
+  let header = 8;
+  if (size === 1) {
+    if (offset + 16 > end) return null;
+    const high = readUint32BE(bytes, offset + 8);
+    const low = readUint32BE(bytes, offset + 12);
+    if (high > 0x1fffff) return null;
+    size = high * 2 ** 32 + low;
+    header = 16;
+  } else if (size === 0) {
+    size = end - offset;
+  }
+  if (size < header || offset + size > end) return null;
+  return { offset, size, header, type: fourCCAt(bytes, offset + 4) };
+}
+
+function uuidHex(bytes, offset) {
+  return [...bytes.subarray(offset, offset + 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+
+function boxContainsMetadata(bytes, box) {
+  const start = box.offset + box.header;
+  const end = box.offset + box.size;
+  if (box.type === "uuid") {
+    if (box.size < box.header + 16) return true;
+    if (uuidHex(bytes, start) === XMP_UUID) return true;
+  }
+  const sample = bytes.subarray(start, Math.min(end, start + 4096));
+  const text = String.fromCharCode(...sample);
+  return /©xyz|loci|GPS|location|com\.apple\.quicktime\.location|xyz/i.test(text);
+}
+
+function freeIsoBox(bytes, box) {
+  bytes[box.offset + 4] = 0x66;
+  bytes[box.offset + 5] = 0x72;
+  bytes[box.offset + 6] = 0x65;
+  bytes[box.offset + 7] = 0x65;
+  bytes.fill(0, box.offset + box.header, box.offset + box.size);
+}
+
+function walkIsoBoxes(bytes, start, end) {
+  let offset = start;
+  while (offset + 8 <= end) {
+    const box = readIsoBox(bytes, offset, end);
+    if (!box) return false;
+    const scrub = ISO_SCRUB_BOXES.has(box.type) || (box.type === "uuid" && boxContainsMetadata(bytes, box));
+    if (scrub) {
+      freeIsoBox(bytes, box);
+    } else if (ISO_CONTAINERS.has(box.type)) {
+      let childStart = box.offset + box.header;
+      if (box.type === "meta") childStart += 4;
+      if (!walkIsoBoxes(bytes, childStart, box.offset + box.size)) return false;
+    }
+    offset += box.size;
+  }
+  return offset === end;
+}
+
+export function stripIsoBmffMetadata(bytes) {
+  if (!parseFtyp(bytes)) return null;
+  const copy = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (!walkIsoBoxes(copy, 0, copy.length)) return null;
+  return copy;
+}
+
+function vintLengthFor(value) {
+  for (let length = 1; length <= 8; length += 1) {
+    const max = 2 ** (7 * length) - 1;
+    if (value <= max) return length;
+  }
+  return 0;
+}
+
+function writeEbmlVint(bytes, offset, value, length) {
+  const marker = 1 << (8 - length);
+  let remaining = value;
+  for (let i = length - 1; i >= 0; i -= 1) {
+    bytes[offset + i] = remaining & 0xff;
+    remaining = Math.floor(remaining / 256);
+  }
+  bytes[offset] |= marker;
+}
+
+function voidEbmlElement(bytes, offset, totalLen) {
+  if (totalLen < 2) return false;
+  for (let sizeLen = 1; sizeLen <= 8; sizeLen += 1) {
+    const payload = totalLen - 1 - sizeLen;
+    if (payload < 0) continue;
+    if (vintLengthFor(payload) !== sizeLen) continue;
+    bytes[offset] = 0xec;
+    writeEbmlVint(bytes, offset + 1, payload, sizeLen);
+    bytes.fill(0, offset + 1 + sizeLen, offset + totalLen);
+    return true;
+  }
+  return false;
+}
+
+function walkWebmElements(bytes, start, end, inInfo) {
+  let offset = start;
+  while (offset < end) {
+    const id = readEbmlVint(bytes, offset, true);
+    if (!id) return false;
+    const size = readEbmlVint(bytes, offset + id.length, false);
+    if (!size) return false;
+    const dataStart = offset + id.length + size.length;
+    const dataEnd = dataStart + size.value;
+    if (dataEnd > end) return false;
+    const totalLen = dataEnd - offset;
+    if (id.value === 0x1254c367) {
+      if (!voidEbmlElement(bytes, offset, totalLen)) return false;
+    } else if (id.value === 0x1549a966) {
+      if (!walkWebmElements(bytes, dataStart, dataEnd, true)) return false;
+    } else if (inInfo && (id.value === 0x7ba9 || id.value === 0x4d80 || id.value === 0x5741)) {
+      if (!voidEbmlElement(bytes, offset, totalLen)) return false;
+    } else if (id.value === 0x18538067) {
+      if (!walkWebmElements(bytes, dataStart, dataEnd, false)) return false;
+    }
+    offset = dataEnd;
+  }
+  return offset === end;
+}
+
+export function stripWebmMetadata(bytes) {
+  if (webmDocType(bytes) !== "webm") return null;
+  const headerSize = readEbmlVint(bytes, 4, false);
+  if (!headerSize) return null;
+  const start = 4 + headerSize.length + headerSize.value;
+  if (!walkWebmElements(bytes, start, bytes.length, false)) return null;
+  return bytes;
+}
+
+export function stripVideoMetadata(bytes, sniffed = sniffVideo(bytes)) {
+  if (!sniffed) return null;
+  if (sniffed.ext === "webm") return stripWebmMetadata(bytes);
+  return stripIsoBmffMetadata(bytes);
 }
 
 function declaredMediaType(value) {
@@ -227,6 +419,9 @@ function mediaKind(record) {
 }
 
 function concatBytes(parts) {
+  if (parts.length === 1) {
+    return parts[0] instanceof Uint8Array ? parts[0] : new Uint8Array(parts[0]);
+  }
   const total = parts.reduce((sum, part) => sum + part.length, 0);
   const out = new Uint8Array(total);
   let offset = 0;
@@ -594,16 +789,33 @@ async function listStoredPhotos(bucket, { limit, cursor }) {
   };
 }
 
-async function dailyUploadCount(bucket) {
+async function dailyUploadStats(bucket) {
   const data = await readJsonObject(bucket, dailyKey());
   const count = data && Number(data.count);
-  return Number.isFinite(count) && count > 0 ? count : 0;
+  const videoCount = data && Number(data.videoCount);
+  return {
+    count: Number.isFinite(count) && count > 0 ? count : 0,
+    videoCount: Number.isFinite(videoCount) && videoCount > 0 ? videoCount : 0,
+  };
 }
 
-async function bumpDailyUploadCount(bucket) {
+async function dailyUploadCount(bucket) {
+  return (await dailyUploadStats(bucket)).count;
+}
+
+async function dailyVideoCount(bucket) {
+  return (await dailyUploadStats(bucket)).videoCount;
+}
+
+async function bumpDailyUploadCount(bucket, kind) {
   const key = dailyKey();
-  const count = (await dailyUploadCount(bucket)) + 1;
-  await bucket.put(key, JSON.stringify({ count, day: key.slice(12, 22) }), {
+  const stats = await dailyUploadStats(bucket);
+  const next = {
+    count: stats.count + 1,
+    videoCount: stats.videoCount + (kind === "video" ? 1 : 0),
+    day: key.slice(12, 22),
+  };
+  await bucket.put(key, JSON.stringify(next), {
     httpMetadata: { contentType: "application/json" },
   });
 }
@@ -653,6 +865,56 @@ async function readStreamLimited(request, maxBytes) {
   return { bytes: concatBytes(chunks) };
 }
 
+function indexOfBytes(haystack, needle, from = 0) {
+  outer: for (let i = from; i <= haystack.length - needle.length; i += 1) {
+    for (let j = 0; j < needle.length; j += 1) {
+      if (haystack[i + j] !== needle[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function parseMultipart(bytes, contentType) {
+  const match = String(contentType || "").match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+  const boundary = match ? (match[1] || match[2] || "").trim() : "";
+  if (!boundary) return { error: "Could not read that file.", status: 400 };
+  const encoder = new TextEncoder();
+  const delim = encoder.encode(`--${boundary}`);
+  const fields = {};
+  let file = null;
+  let offset = indexOfBytes(bytes, delim, 0);
+  if (offset < 0) return { error: "Could not read that file.", status: 400 };
+  offset += delim.length;
+  while (offset < bytes.length) {
+    if (bytes[offset] === 0x2d && bytes[offset + 1] === 0x2d) break;
+    if (bytes[offset] === 0x0d && bytes[offset + 1] === 0x0a) offset += 2;
+    const headerEnd = indexOfBytes(bytes, encoder.encode("\r\n\r\n"), offset);
+    if (headerEnd < 0) return { error: "Could not read that file.", status: 400 };
+    const headerText = new TextDecoder().decode(bytes.subarray(offset, headerEnd));
+    const next = indexOfBytes(bytes, delim, headerEnd + 4);
+    if (next < 0) return { error: "Could not read that file.", status: 400 };
+    let bodyEnd = next;
+    if (bodyEnd >= 2 && bytes[bodyEnd - 2] === 0x0d && bytes[bodyEnd - 1] === 0x0a) bodyEnd -= 2;
+    const body = bytes.subarray(headerEnd + 4, bodyEnd);
+    const disposition = headerText.match(/content-disposition:[^\n]*name="([^"]+)"/i);
+    const filenameMatch = headerText.match(/filename="([^"]*)"/i);
+    const typeMatch = headerText.match(/content-type:\s*([^\r\n]+)/i);
+    const name = disposition ? disposition[1] : "";
+    if (filenameMatch || name === "photo" || name === "image" || name === "file" || name === "video") {
+      file = {
+        bytes: body,
+        filename: filenameMatch ? filenameMatch[1] : "",
+        type: typeMatch ? typeMatch[1].trim().toLowerCase() : "",
+      };
+    } else if (name) {
+      fields[name] = new TextDecoder().decode(body);
+    }
+    offset = next + delim.length;
+  }
+  return { fields, file };
+}
+
 async function parseUpload(request) {
   const type = (request.headers.get("content-type") || "").toLowerCase();
   const lengthHeaderRaw = request.headers.get("content-length");
@@ -663,40 +925,34 @@ async function parseUpload(request) {
 
   const limited = await readStreamLimited(request, MAX_BODY);
   if (limited.error) return limited;
-  const source = new Request(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body: limited.bytes,
-  });
 
   if (type.includes("multipart/form-data")) {
-    let form;
-    try {
-      form = await source.formData();
-    } catch {
-      return { error: "Could not read that file.", status: 400 };
+    const parsed = parseMultipart(limited.bytes, request.headers.get("content-type") || "");
+    if (parsed.error) return parsed;
+    const file = parsed.file;
+    if (!file || !file.bytes || !file.bytes.length) {
+      return {
+        error: "Please choose a photo or video to upload.",
+        status: 400,
+        honeypot: singleLine(parsed.fields.company || parsed.fields.hp_field || parsed.fields.website),
+      };
     }
-    const honeypot = singleLine(form.get("company") || form.get("hp_field") || form.get("website"));
-    const file = form.get("photo") || form.get("image") || form.get("file") || form.get("video");
-    if (!file || typeof file === "string" || typeof file.arrayBuffer !== "function") {
-      return { error: "Please choose a photo or video to upload.", status: 400, honeypot };
-    }
-    const bytes = new Uint8Array(await file.arrayBuffer());
     return {
-      honeypot,
-      guestName: singleLine(form.get("guestName") || form.get("name")),
-      caption: singleLine(form.get("caption")),
-      source: singleLine(form.get("source")),
+      honeypot: singleLine(parsed.fields.company || parsed.fields.hp_field || parsed.fields.website),
+      guestName: singleLine(parsed.fields.guestName || parsed.fields.name),
+      caption: singleLine(parsed.fields.caption),
+      source: singleLine(parsed.fields.source),
       declaredType: singleLine(file.type || "").toLowerCase(),
-      filename: singleLine(file.name || ""),
-      bytes,
+      filename: singleLine(file.filename || ""),
+      bytes: file.bytes,
+      multipart: true,
     };
   }
 
   if (type.includes("application/json")) {
     let raw = "";
     try {
-      raw = await source.text();
+      raw = new TextDecoder().decode(limited.bytes);
     } catch {
       return { error: "Could not read that file.", status: 400 };
     }
@@ -710,15 +966,20 @@ async function parseUpload(request) {
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       return { error: "Could not read that file.", status: 400 };
     }
-    let content = String(data.content || data.data || data.photo || data.video || "");
+    let content = String(data.content || data.data || data.photo || "");
     let declaredType = singleLine(data.type || data.mime || data.contentType || "").toLowerCase();
-    const dataUrl = content.match(/^data:((?:image|video)\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
+    const dataUrl = content.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
     if (dataUrl) {
       if (!declaredType) declaredType = dataUrl[1].toLowerCase();
       content = dataUrl[2];
+    } else if (/^data:video\//i.test(content) || String(data.video || "") || declaredType.startsWith("video/")) {
+      return { error: "Please upload videos as a file, not JSON.", status: 415 };
     }
     const bytes = decodeBase64(content);
     if (!bytes) return { error: "That file could not be read. Please try again.", status: 400 };
+    if (sniffVideo(bytes)) {
+      return { error: "Please upload videos as a file, not JSON.", status: 415 };
+    }
     return {
       honeypot: singleLine(data.company || data.hp_field || data.website),
       guestName: singleLine(data.guestName || data.name),
@@ -727,6 +988,7 @@ async function parseUpload(request) {
       declaredType,
       filename: singleLine(data.filename || data.name || ""),
       bytes,
+      multipart: false,
     };
   }
 
@@ -948,6 +1210,35 @@ function mediaHeaders(contentType, extra = {}) {
   };
 }
 
+async function locatePhotoHead(bucket, id) {
+  const meta = await readMeta(bucket, id);
+  const headObject = async (ext) => {
+    const key = photoKey(id, ext);
+    const headed = typeof bucket.head === "function" ? await bucket.head(key) : await bucket.get(key);
+    return headed ? { key, headed, meta } : null;
+  };
+  if (meta && meta.ext && MEDIA_EXTS.includes(meta.ext)) {
+    const found = await headObject(meta.ext);
+    if (found) return found;
+  }
+  for (const ext of MEDIA_EXTS) {
+    const found = await headObject(ext);
+    if (found) {
+      return {
+        key: found.key,
+        headed: found.headed,
+        meta: meta || {
+          id,
+          ext,
+          kind: VIDEO_EXTS.includes(ext) ? "video" : "photo",
+          contentType: (found.headed.httpMetadata && found.headed.httpMetadata.contentType) || "",
+        },
+      };
+    }
+  }
+  return null;
+}
+
 async function handleImage(request, env, id) {
   if (!validPhotoId(id)) {
     return new Response("Not found", {
@@ -962,7 +1253,7 @@ async function handleImage(request, env, id) {
       headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
     });
   }
-  const found = await findPhotoObject(bucket, id);
+  const found = await locatePhotoHead(bucket, id);
   if (!found) {
     return new Response("Not found", {
       status: 404,
@@ -970,9 +1261,9 @@ async function handleImage(request, env, id) {
     });
   }
   const contentType = found.meta.contentType ||
-    (found.object.httpMetadata && found.object.httpMetadata.contentType) ||
+    (found.headed.httpMetadata && found.headed.httpMetadata.contentType) ||
     "application/octet-stream";
-  const size = Number(found.object.size || found.meta.size || 0);
+  const size = Number(found.headed.size || found.meta.size || 0);
   const range = parseByteRange(request.headers.get("range"), size);
   const headOnly = request.method === "HEAD";
 
@@ -988,15 +1279,24 @@ async function handleImage(request, env, id) {
   }
 
   if (range.type === "partial") {
-    const ranged = await findPhotoObject(bucket, id, { offset: range.offset, length: range.length });
-    if (!ranged) {
+    if (headOnly) {
+      return new Response(null, {
+        status: 206,
+        headers: mediaHeaders(contentType, {
+          "content-range": `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`,
+          "content-length": String(range.length),
+        }),
+      });
+    }
+    const object = await bucket.get(found.key, { range: { offset: range.offset, length: range.length } });
+    if (!object) {
       return new Response("Not found", {
         status: 404,
         headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
       });
     }
     const end = range.offset + range.length - 1;
-    return new Response(headOnly ? null : ranged.object.body, {
+    return new Response(object.body, {
       status: 206,
       headers: mediaHeaders(contentType, {
         "content-range": `bytes ${range.offset}-${end}/${size}`,
@@ -1005,7 +1305,23 @@ async function handleImage(request, env, id) {
     });
   }
 
-  return new Response(headOnly ? null : found.object.body, {
+  if (headOnly) {
+    return new Response(null, {
+      status: 200,
+      headers: mediaHeaders(contentType, {
+        "content-length": String(size),
+      }),
+    });
+  }
+
+  const object = await bucket.get(found.key);
+  if (!object) {
+    return new Response("Not found", {
+      status: 404,
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  return new Response(object.body, {
     status: 200,
     headers: mediaHeaders(contentType, {
       "content-length": String(size),
@@ -1043,7 +1359,7 @@ async function handleUpload(request, env) {
 
   const declared = declaredMediaType(parsed.declaredType);
   const sniffedImage = sniffImage(parsed.bytes);
-  const sniffedVideo = sniffVideo(parsed.bytes, parsed.declaredType, parsed.filename);
+  const sniffedVideo = sniffVideo(parsed.bytes);
   let kind = "";
   let storedBytes = parsed.bytes;
   let storedType = null;
@@ -1063,14 +1379,25 @@ async function handleUpload(request, env) {
     storedBytes = cleaned;
     storedType = sniffedImage;
   } else if (sniffedVideo) {
+    if (!parsed.multipart) {
+      return json({ ok: false, error: "Please upload videos as a file, not JSON." }, 415);
+    }
     const declaredVideo = VIDEO_TYPES[declared] || null;
     if (declared && (!declaredVideo || declaredVideo.mime !== sniffedVideo.mime)) {
       return json({ ok: false, error: "That file type does not match the photo or video contents." }, 400);
     }
     if (parsed.bytes.length > MAX_VIDEO_BYTES) {
-      return json({ ok: false, error: "That video is too large. Please try a shorter video up to 50 MB." }, 413);
+      return json({ ok: false, error: "That video is too large. Please try a shorter video up to 10 MB." }, 413);
+    }
+    if ((await dailyVideoCount(bucket)) >= DAILY_VIDEO_CAP) {
+      return json({ ok: false, error: "The guest gallery cannot take more videos today. Please try again tomorrow." }, 429);
+    }
+    const cleaned = stripVideoMetadata(parsed.bytes, sniffedVideo);
+    if (!cleaned || !sniffVideo(cleaned)) {
+      return json({ ok: false, error: "Please upload an MP4, MOV, or WebM video." }, 400);
     }
     kind = "video";
+    storedBytes = cleaned;
     storedType = sniffedVideo;
   } else {
     return json({ ok: false, error: "Please upload a JPEG, PNG, or WebP photo, or an MP4, MOV, or WebM video." }, 400);
@@ -1120,7 +1447,7 @@ async function handleUpload(request, env) {
     return json({ ok: false, error: mailed.error }, mailed.status === 503 ? 503 : 502);
   }
 
-  await bumpDailyUploadCount(bucket);
+  await bumpDailyUploadCount(bucket, kind);
   return json({ ok: true, photo: publicPhoto(record) }, 200);
 }
 

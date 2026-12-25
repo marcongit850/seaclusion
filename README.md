@@ -71,7 +71,7 @@ Those addresses are not Worker secrets. The form does not mail them unless `CONT
 
 ## Guest photo gallery
 
-`/photos/` is a public page where guests can take a photo or short video, or choose from their library, using the same upload controls. The browser resizes each photo, then `POST /api/photos` stores it in the `GUEST_PHOTOS` R2 bucket (`seaclusion-guest-photos`) and emails `CONTACT_EMAIL`. Uploads post right away, and the notice email lets management review and delete if needed. The gallery lists uploads newest-first, including videos with HTTP Range playback. Each notice email includes a signed remove link that expires after 90 days. Opening that link shows a confirmation page; the item is deleted only after the delete button is submitted. Photos are limited to 5 MB. Short videos in MP4, MOV, or WebM are limited to 50 MB. Uploads are also limited to 5 per 10 minutes per IP and 50 per UTC day.
+`/photos/` is a public page where guests can take a photo or short video, or choose from their library, using the same upload controls. The browser resizes each photo, then `POST /api/photos` stores it in the `GUEST_PHOTOS` R2 bucket (`seaclusion-guest-photos`) and emails `CONTACT_EMAIL`. Uploads post right away, and the notice email lets management review and delete if needed. The gallery lists uploads newest-first, including videos with HTTP Range playback. Each notice email includes a signed remove link that expires after 90 days. Opening that link shows a confirmation page; the item is deleted only after the delete button is submitted. Photos are limited to 5 MB. Short videos in MP4, MOV, or WebM are limited to 10 MB. Uploads are also limited to 5 per 10 minutes per IP, 50 per UTC day, and 15 videos per UTC day.
 
 ## Deploy
 

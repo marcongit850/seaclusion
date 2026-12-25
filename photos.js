@@ -6,7 +6,7 @@
   var MAX_EDGE = 2000;
   var JPEG_QUALITY = 0.85;
   var MAX_PHOTO_BYTES = 5000000;
-  var MAX_VIDEO_BYTES = 50000000;
+  var MAX_VIDEO_BYTES = 10000000;
   var PHOTO_TYPES = {
     "image/jpeg": true,
     "image/jpg": true,
@@ -307,7 +307,7 @@
       renderPreview();
       setPhotoStatus("");
       var message = error && error.message === "video-size"
-        ? "That video is too large. Please choose a short video up to 50 MB."
+        ? "That video is too large. Please choose a short video up to 10 MB."
         : "Could not use that file. Please try another photo or a short MP4, MOV, or WebM video.";
       setPhotoError(message);
       setStatus(message, true);
