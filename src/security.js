@@ -25,7 +25,7 @@ export const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   `img-src 'self' blob: data: ${GA_ORIGINS}`,
   "font-src 'self'",
-  "media-src 'self'",
+  "media-src 'self' blob:",
   `connect-src 'self' ${GA_ORIGINS}`,
   "form-action 'self'",
   "frame-src 'self' https://www.openstreetmap.org",

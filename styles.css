@@ -1231,11 +1231,53 @@ textarea { min-height: 9rem; resize: vertical; }
   overflow: hidden;
 }
 
-.photo-thumb img {
+.photo-thumb img,
+.photo-thumb video {
   display: block;
   width: 100%;
   height: 8.4rem;
   object-fit: cover;
+  background: #10282c;
+}
+
+.photo-video-badge {
+  position: absolute;
+  left: 0.4rem;
+  bottom: 0.4rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(8, 47, 54, 0.88);
+  color: #f7f3ec;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.upload-progress {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.upload-progress[hidden] { display: none; }
+
+.upload-progress-label {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--gulf);
+}
+
+.upload-progress-track {
+  height: 0.7rem;
+  border-radius: 999px;
+  background: #d5e4e2;
+  overflow: hidden;
+}
+
+.upload-progress-bar {
+  width: 0;
+  height: 100%;
+  background: var(--gulf);
 }
 
 .photo-attached {
@@ -1375,6 +1417,7 @@ textarea { min-height: 9rem; resize: vertical; }
 }
 
 .guest-photo-shot {
+  position: relative;
   display: block;
   width: 100%;
   padding: 0;
@@ -1385,10 +1428,34 @@ textarea { min-height: 9rem; resize: vertical; }
   overflow: hidden;
 }
 
-.guest-photo-shot img {
+.guest-photo-shot img,
+.guest-photo-shot video {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  background: #10282c;
+}
+
+.guest-video-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3.4rem;
+  height: 3.4rem;
+  margin: -1.7rem 0 0 -1.7rem;
+  border-radius: 50%;
+  background: rgba(8, 47, 54, 0.82);
+  box-shadow: 0 8px 18px rgba(8, 24, 28, 0.28);
+}
+
+.guest-video-play::before {
+  content: "";
+  position: absolute;
+  left: 1.28rem;
+  top: 0.95rem;
+  border-style: solid;
+  border-width: 0.75rem 0 0.75rem 1.15rem;
+  border-color: transparent transparent transparent #f7f3ec;
 }
 
 .guest-photo-meta {
@@ -1413,11 +1480,16 @@ textarea { min-height: 9rem; resize: vertical; }
   background: var(--gulf-deep);
 }
 
-.guest-lightbox img {
+.guest-lightbox img,
+.guest-lightbox video {
   width: 100%;
   max-height: calc(100vh - 7rem);
   object-fit: contain;
+  background: #000;
 }
+
+.guest-lightbox img[hidden],
+.guest-lightbox video[hidden] { display: none; }
 
 .guest-lightbox .lightbox-bar button {
   min-height: 2.8rem;
@@ -1430,7 +1502,8 @@ textarea { min-height: 9rem; resize: vertical; }
   margin: 2.4rem auto;
 }
 
-.photos-admin img {
+.photos-admin img,
+.photos-admin video {
   width: 100%;
   height: auto;
   margin: 1rem 0;
