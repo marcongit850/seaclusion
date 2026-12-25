@@ -14,7 +14,8 @@
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page",
     // Run first so www can 301 to the apex host. Pages are still static
-    // assets; /api/contact, /api/repair, and /api/photos are handled by the Worker.
+    // assets; /api/contact, /api/repair, /api/photos, and /api/photos/video
+    // are handled by the Worker.
     "run_worker_first": true
   },
   "r2_buckets": [

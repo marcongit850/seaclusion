@@ -196,6 +196,8 @@ try {
         contentType: "video/mp4",
       };
       uploaded.unshift(photo);
+      assert.match(url, /\/api\/photos\/video/);
+      assert.equal(route.request().headers()["content-type"], "video/mp4");
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -204,6 +206,9 @@ try {
     });
 
     await page.goto(`${origin}/photos/`, { waitUntil: "domcontentloaded" });
+    assert.match(await page.locator(".field-help").textContent(), /Photos can be up to 5 MB/);
+    assert.match(await page.locator(".field-help").textContent(), /Videos up to 50 MB/);
+    assert.match(await page.locator(".field-help").textContent(), /Metadata is stripped automatically before posting/);
     assert.equal(
       await page.locator("[data-photo-library-input]").getAttribute("accept"),
       "image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm",
